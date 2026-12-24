@@ -199,4 +199,4 @@ MyIsland reacts only to explicit user actions. No auto‑login, no captcha autom
 ---
 
 ## License
-Apache-2.0 (see `LICENSE`).
+GPL-3.0-only (see `LICENSE`).
