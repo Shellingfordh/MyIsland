@@ -47,8 +47,11 @@ PY
         if [ -z "$last_id" ]; then
             # First poll: remember the current newest record without firing.
             last_id="$id"
-        elif [ -n "$id" ] && [ "$id" != "$last_id" ] && [ -n "$title" ]; then
-            sketchybar --trigger notification_occurrence INFO="$title"
+        elif [ -n "$id" ] && [ "$id" != "$last_id" ]; then
+            # Mark seen even when the title is empty, so we do not replay it later.
+            if [ -n "$title" ]; then
+                sketchybar --trigger notification_occurrence INFO="$title"
+            fi
             last_id="$id"
         fi
     fi

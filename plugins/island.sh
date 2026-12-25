@@ -160,8 +160,9 @@ STATE_CACHE="/tmp/sketchybar_island_state_v2"
 GLASS_FLAG="/tmp/sketchybar_glass_on"
 
 set_control_cache() {
-    local msg="$1"
-    local icon="$2"
+    local msg icon
+    msg=$(sanitize "$1")
+    icon=$(sanitize "$2")
     echo "$(date +%s)|$msg|$icon" > "$CONTROL_CACHE"
 }
 
@@ -182,8 +183,9 @@ get_control_cache() {
 }
 
 set_control_cache_now() {
-    local msg="$1"
-    local icon="$2"
+    local msg icon
+    msg=$(sanitize "$1")
+    icon=$(sanitize "$2")
     echo "$(date +%s)|$msg|$icon" > "$CONTROL_CACHE"
 }
 

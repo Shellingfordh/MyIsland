@@ -24,9 +24,14 @@ done
 echo "==> Installing MyIsland from $SRC to $DST"
 
 if [ -e "$DST" ]; then
-  BACKUP="${DST}.backup-$(date +%Y%m%d-%H%M%S)"
-  echo "==> Backing up existing config to $BACKUP"
-  mv "$DST" "$BACKUP"
+  if [ -f "$DST/sketchybarrc" ]; then
+    # Already a MyIsland install: update code in place and keep userconfig.sh / config.json.
+    echo "==> Updating existing MyIsland config in place (userconfig.sh / config.json kept)"
+  else
+    BACKUP="${DST}.backup-$(date +%Y%m%d-%H%M%S)"
+    echo "==> Backing up existing non-MyIsland config to $BACKUP"
+    mv "$DST" "$BACKUP"
+  fi
 fi
 
 mkdir -p "$DST/plugins"

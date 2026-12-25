@@ -92,7 +92,7 @@ PY
 
 system_status() {
   local batt vol bri
-  batt=$(pmset -g batt 2>/dev/null | awk -F';' 'NR==2{gsub(/^[ \t]+/,"",$2); print $2}' | head -n1)
+  batt=$(pmset -g batt 2>/dev/null | awk -F';' 'NR==2{n=split($1,a," "); print a[n]}' | head -n1)
   vol=$(osascript -e "output volume of (get volume settings)" 2>/dev/null || echo "?")
   if command -v brightness >/dev/null 2>&1; then
     bri=$(brightness -l | awk '/brightness/ {print $4}' | head -n1)
@@ -135,24 +135,24 @@ show_dialog() {
   if has_card "app"; then
     text+="App: ${app:-?}"
     if [ -n "$tab" ]; then
-      text+="\nTab: $tab"
+      text+=$'\n'"Tab: $tab"
     elif [ -n "$win" ]; then
-      text+="\nWindow: $win"
+      text+=$'\n'"Window: $win"
     fi
   fi
 
   if has_card "media"; then
-    if [ -n "$text" ]; then text+="\n"; fi
+    if [ -n "$text" ]; then text+=$'\n'; fi
     text+="Media: $media"
   fi
 
   if has_card "focus"; then
-    if [ -n "$text" ]; then text+="\n"; fi
+    if [ -n "$text" ]; then text+=$'\n'; fi
     text+="Focus: $focus"
   fi
 
   if has_card "system"; then
-    if [ -n "$text" ]; then text+="\n"; fi
+    if [ -n "$text" ]; then text+=$'\n'; fi
     text+="System: $sys"
   fi
 
