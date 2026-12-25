@@ -74,6 +74,7 @@ if [ "$NO_NOTIFIER" -eq 0 ]; then
 </dict>
 </plist>
 EOF
+  launchctl enable "gui/$UID/$LABEL" 2>/dev/null || true
   launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
   launchctl bootstrap "gui/$UID" "$PLIST"
   launchctl kickstart -k "gui/$UID/$LABEL" 2>/dev/null || true
@@ -85,6 +86,10 @@ if command -v sketchybar >/dev/null 2>&1; then
   if pgrep -x sketchybar >/dev/null 2>&1; then
     echo "==> Reloading sketchybar"
     sketchybar --reload || true
+  elif command -v brew >/dev/null 2>&1; then
+    # Also registers it to start at login; "Quit MyIsland" undoes this again.
+    echo "==> Starting sketchybar (brew services)"
+    brew services start sketchybar || true
   else
     echo "==> sketchybar is installed but not running. Start it with: brew services start sketchybar"
   fi

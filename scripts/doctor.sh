@@ -45,7 +45,7 @@ if [ -f "$DST/sketchybarrc" ]; then
 else
   fail "$DST/sketchybarrc missing (run scripts/install.sh)"
 fi
-for f in island.sh hotness.sh context_cards.sh drop_watch.sh notifier.sh; do
+for f in island.sh hotness.sh context_cards.sh drop_watch.sh notifier.sh quit.sh; do
   if [ -x "$DST/plugins/$f" ]; then
     ok "plugins/$f executable"
   else

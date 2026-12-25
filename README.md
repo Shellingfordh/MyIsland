@@ -65,11 +65,11 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
    ./scripts/install.sh
    ```
 2. Run the installer (copies config to `~/.config/sketchybar/`, backs up the old one, installs the notifier LaunchAgent; same command as above).
-3. 启动 SketchyBar：
+3. 启动 SketchyBar（`install.sh` 未发现它在运行时会自动执行这一步，并注册为登录启动）：
    ```bash
    brew services start sketchybar
    ```
-3. Start SketchyBar (same command as above).
+3. Start SketchyBar (the installer does this automatically when it is not running).
 4. 自检：
    ```bash
    ./scripts/doctor.sh
@@ -83,6 +83,8 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 ## 操作与交互 / Controls
 - **单击 / 右键**：无动作（弹出菜单已移除）。
 - **Single click / right click**: no action (popup menu removed).
+- **退出**：菜单栏右侧的  图标 → 「退出 MyIsland」。会停止 SketchyBar 和通知监听，并且不再自动拉起（重启电脑也不会）；想恢复就重新运行 `./scripts/install.sh`。
+- **Quit**: the  icon at the right of the menu bar → “Quit MyIsland”. Stops SketchyBar and the notifier and keeps them stopped (also after reboot); run `./scripts/install.sh` to bring MyIsland back.
 - **双击**：Launchpad。
 - **Double click**: Launchpad.
 - **滚轮**：音量（普通滚动），亮度（Shift + 滚动）。
