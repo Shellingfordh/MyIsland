@@ -4,7 +4,7 @@
 
 ## 概览
 
-MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `island`），根据前台应用 / 浏览器 / 音乐播放 / 通知 / 系统控制动态切换文案、图标与流光边框，并提供右键控制菜单、Drop Box、Context Cards 与 Hotness Tray。
+MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `island`），根据前台应用 / 浏览器 / 音乐播放 / 通知 / 系统控制动态切换文案、图标与流光边框，并提供 Drop Box、Context Cards 与 Hotness Tray（点击弹出菜单已移除，部分功能暂无入口）。
 
 - 布局与事件绑定：`sketchybarrc`
 - 状态采集与渲染：`plugins/island.sh`
@@ -59,7 +59,7 @@ MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `isl
   - 前台应用 / 浏览器标签 / 播放器检测（`System Events`）
   - App Emoji 与 Bundle ID 映射表
 - 交互：
-  - 单击 / 右键：`open_settings` 控制菜单（`osascript` 参数通过 argv 传入，避免引号破坏 AppleScript）
+  - 单击 / 右键：无动作（弹出菜单已移除）
   - 双击：Launchpad
   - 滚轮：音量；Shift + 滚轮：亮度
   - `volume_change` / `brightness_change`：更新控制缓存并触发 `island_update`
@@ -109,11 +109,11 @@ MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `isl
 - macOS 12+（建议 13+），Intel / Apple Silicon
 - SketchyBar（`brew tap FelixKratz/formulae && brew install sketchybar`）
 - `osascript`（System Events 自动化权限）、`curl`、`perl`、`python3`
-- 可选：`brightness`（滚轮亮度）、`nightlight`（Flux 菜单）
+- 可选：`brightness`（滚轮亮度）、`nightlight`（Flux，目前无入口）
 
 ## 已知限制
 
 - 顶部占用检测依赖进程名正则，可能误判或漏判
 - 亮度调节依赖 `brightness` CLI；没有时回退到媒体键模拟
-- Flux 菜单依赖 `nightlight` CLI；未安装时会打开其仓库页面
+- Flux 依赖 `nightlight` CLI；菜单移除后暂无触发入口
 - 通知监听依赖通知数据库结构与「完全磁盘访问权限」，系统升级后可能变化

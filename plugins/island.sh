@@ -113,8 +113,6 @@ STR_MUTED=$(loc "Muted" "已静音")
 STR_UNMUTED=$(loc "Unmuted" "已取消静音")
 STR_BRIGHTNESS_UP=$(loc "Brightness +" "亮度 +")
 STR_BRIGHTNESS_DOWN=$(loc "Brightness -" "亮度 -")
-STR_MENU_TITLE=$(loc "MyIsland" "药丸")
-STR_MENU_PROMPT=$(loc "Choose an action" "选择操作")
 STR_FLUX=$(loc "Flux" "夜间护眼")
 STR_FLUX_TOGGLE=$(loc "Toggle Flux" "切换护眼")
 STR_FLUX_SUN=$(loc "Sunset to Sunrise" "日落到日出")
@@ -524,70 +522,6 @@ toggle_glass() {
     fi
 }
 
-# AppleScript-safe dialog helper: pass strings as argv, never interpolate into the script.
-osa_choose() {
-    # $1=title $2=prompt, remaining args = list items
-    local title="$1" prompt="$2"
-    shift 2
-    osascript - "$title" "$prompt" "$@" 2>/dev/null <<'APPLESCRIPT' | tr -d '\r'
-on run argv
-    set theTitle to item 1 of argv
-    set thePrompt to item 2 of argv
-    set theItems to items 3 thru -1 of argv
-    set choice to choose from list theItems with title theTitle with prompt thePrompt
-    if choice is false then return ""
-    return item 1 of choice
-end run
-APPLESCRIPT
-}
-
-MENU_ITEMS=(
-    "Quick Switch" "Audio Panel" "Toggle Mute" "Toggle Glass"
-    "Flux Toggle" "Flux Sunset" "Flux Schedule" "Flux Temp" "Flux Warm" "Flux Neutral" "Flux Cool" "Flux Movie"
-    "Tray Clipboard" "Tray Downloads" "Tray Desktop" "Tray AirDrop"
-    "Drop Box" "Drop → Downloads" "Drop → Desktop" "Drop → Clipboard" "Drop → AirDrop"
-    "Context Cards" "Hotness Tray" "Hotness Toggle" "Hotness Refresh"
-)
-
-open_settings() {
-    local choice
-    choice=$(osa_choose "$STR_MENU_TITLE" "$STR_MENU_PROMPT" "${MENU_ITEMS[@]}")
-    [ -z "$choice" ] && return
-
-    case "$choice" in
-        "Quick Switch") open_app_quick_switch ;;
-        "Audio Panel") show_audio_panel ;;
-        "Toggle Mute") toggle_mute ;;
-        "Toggle Glass") toggle_glass ;;
-        "Flux Toggle") nightshift_toggle ;;
-        "Flux Sunset") nightshift_schedule_sun ;;
-        "Flux Schedule") nightshift_schedule_custom ;;
-        "Flux Temp") nightshift_temp ;;
-        "Flux Warm") nightshift_preset 30 ;;
-        "Flux Neutral") nightshift_preset 50 ;;
-        "Flux Cool") nightshift_preset 70 ;;
-        "Flux Movie") movie_mode_toggle ;;
-        "Tray Clipboard") tray_show_clipboard ;;
-        "Tray Downloads") tray_open_downloads ;;
-        "Tray Desktop") tray_open_desktop ;;
-        "Tray AirDrop") tray_open_airdrop ;;
-        "Drop Box") drop_open_folder ;;
-        "Drop → Downloads") drop_set_target "downloads" ;;
-        "Drop → Desktop") drop_set_target "desktop" ;;
-        "Drop → Clipboard") drop_set_target "clipboard" ;;
-        "Drop → AirDrop") drop_set_target "airdrop" ;;
-        "Context Cards") context_cards_show ;;
-        "Hotness Tray") hotness_show ;;
-        "Hotness Toggle") hotness_toggle ;;
-        "Hotness Refresh") hotness_refresh ;;
-    esac
-}
-
-# Single click opens the control menu (same as right click).
-handle_single_click() {
-    open_settings
-}
-
 handle_double_click() {
     open -a "Launchpad" >/dev/null 2>&1
     set_control_cache "$STR_LAUNCHPAD" "🗂️"
@@ -602,9 +536,8 @@ if [ "$1" = "CLICK" ]; then
 fi
 
 if [ "$SENDER" = "mouse.clicked" ]; then
-    # Right click opens settings UI
+    # No popup menu: only a double click (Launchpad) is a click action.
     if [ "$BUTTON" = "right" ] || [ "$BUTTON" = "2" ] || [ "$BUTTON" = "3" ] || [ "$BUTTON" = "secondary" ]; then
-        open_settings
         exit 0
     fi
 
@@ -627,7 +560,7 @@ if [ "$SENDER" = "mouse.clicked" ]; then
     fi
 
     echo "$now" > "$CLICK_FILE"
-    ( sleep 0.5; if [ -f "$CLICK_FILE" ] && [ "$(cat "$CLICK_FILE")" = "$now" ]; then rm -f "$CLICK_FILE"; handle_single_click; fi ) &
+    ( sleep 0.5; [ -f "$CLICK_FILE" ] && [ "$(cat "$CLICK_FILE")" = "$now" ] && rm -f "$CLICK_FILE" ) &
     exit 0
 fi
 if [ "$SENDER" = "mouse.scrolled" ]; then

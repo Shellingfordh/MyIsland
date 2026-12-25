@@ -27,8 +27,6 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 - **Notch‑aware layout**: perfectly centered on notch and non‑notch Macs.
 - **OSD 替代**：音量/亮度变化由药丸原生展示。
 - **OSD replacement**: native‑feeling volume/brightness feedback.
-- **控制菜单**：Flux、托盘、快速切换、玻璃层、Drop Box、Context Cards、Hotness。
-- **Control menu**: Flux, Tray, Quick Switch, Glass, Drop Box, Context Cards, Hotness.
 - **Drop Box 投递箱**：拖拽文件 → Downloads / Desktop / Clipboard / AirDrop。
 - **Drop Box workflow**: drag files → Downloads / Desktop / Clipboard / AirDrop.
 - **系统语言适配**：自动本地化，可手动覆盖。
@@ -45,7 +43,7 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 
 ![MyIsland Screenshot 1](assets/screenshot-1.svg)
 
-**2）控制菜单** / Control menu (Flux / Tray / Quick Switch / Drop Box)
+**2）通知与控制态** / Notification & control feedback
 
 ![MyIsland Screenshot 2](assets/screenshot-2.svg)
 
@@ -83,22 +81,16 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 ---
 
 ## 操作与交互 / Controls
-- **单击**：打开控制菜单（Quick Switch / 音频 / Flux / 托盘 / Drop Box / Context Cards / Hotness）。
-- **Single click**: open the control menu (Quick Switch / Audio / Flux / Tray / Drop Box / Context Cards / Hotness).
+- **单击 / 右键**：无动作（弹出菜单已移除）。
+- **Single click / right click**: no action (popup menu removed).
 - **双击**：Launchpad。
 - **Double click**: Launchpad.
 - **滚轮**：音量（普通滚动），亮度（Shift + 滚动）。
 - **Scroll**: volume (normal), brightness (Shift + scroll).
 - **键盘音量/亮度**：药丸自动显示变化。
 - **Keyboard volume/brightness**: pill shows changes automatically.
-- **右键菜单**：与单击相同的控制菜单（Flux、托盘、快速切换、玻璃层、Drop Box、Context Cards、Hotness）。
-- **Right click**: same control menu as single click (Flux, Tray, Quick Switch, Glass, Drop Box, Context Cards, Hotness).
-- **Flux 预设**：暖/中/冷三档 + 自定义时间/色温。
-- **Flux presets**: warm/neutral/cool + custom schedule/temp.
-- **上下文卡片**：右键菜单可查看当前 App / 媒体 / Focus / 系统状态。
-- **Context Cards**: right‑click to view app/media/focus/system.
-- **热度托盘**：可选开启 Google Trends + GitHub Trending 摘要（默认关闭）。
-- **Hotness Tray**: optional Google Trends + GitHub Trending summary (off by default).
+- **暂无入口的功能**（脚本保留，等待重新绑定交互）：Flux / Night Shift、Context Cards、Hotness、Drop 目标切换、玻璃层开关、静音、托盘。
+- **Features without an entry point** (scripts kept, interaction to be re-bound): Flux / Night Shift, Context Cards, Hotness, Drop target, glass toggle, mute, tray.
 
 ---
 
@@ -106,10 +98,10 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 一个**安全的拖拽投递工作流**，不涉及危险自动化。
 Safe drag‑and‑drop workflow without risky automation.
 
-1. 右键菜单 → `Drop Box` 打开投递目录。
-1. Right click → `Drop Box` to open the folder.
-2. 右键菜单 → `Drop → Downloads/Desktop/Clipboard/AirDrop` 选择目标。
-2. Right click → `Drop → Downloads/Desktop/Clipboard/AirDrop` to select a target.
+1. 打开投递目录 `~/Downloads/MyIslandDrop`（可拖拽文件进去）。
+1. Open the drop folder `~/Downloads/MyIslandDrop` and drag files into it.
+2. 默认投递到 Downloads；切换 Desktop / Clipboard / AirDrop 的入口暂未绑定。
+2. Files go to Downloads by default; switching to Desktop / Clipboard / AirDrop is not bound yet.
 3. 拖拽文件到投递目录，药丸会在 ~1 秒内确认动作。
 3. Drag files in; the pill confirms within ~1s.
 
