@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 CACHE_FILE="/tmp/myisland_hotness_cache.json"
 DEFAULT_CACHE_MINUTES=30
@@ -43,75 +43,93 @@ PY
 }
 
 fetch_github() {
-  curl -sL --max-time 8 "https://github.com/trending?since=daily" | \
-    grep -Eo '/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+' | \
-    sed 's#^/##' | \
-    grep -vE '^(topics|collections|sponsors|login|site|trending)\b' | \
-    awk '!seen[$0]++' | \
-    head -n "$HOTNESS_LIMIT"
+  # GitHub serves a JS-only shell to non-browser clients; send a browser UA and parse repo links.
+  curl -sL --max-time 15 -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15" \
+    "https://github.com/trending?since=daily" | \
+    python3 -c '
+import re, sys
+html = sys.stdin.read()
+limit = int(sys.argv[1])
+exclude = {
+    "sponsors", "trending", "apps", "topics", "collections", "login", "signup",
+    "features", "enterprise", "pricing", "marketplace", "explore", "events",
+    "settings", "orgs", "about", "security", "customer-stories", "solutions",
+    "resources", "readme", "docs", "codespaces", "mobile", "github",
+}
+seen = []
+for owner, repo in re.findall(r"href=\"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\"", html):
+    if owner.lower() in exclude or repo in ("followers", "following", "repositories"):
+        continue
+    full = f"{owner}/{repo}"
+    if full not in seen:
+        seen.append(full)
+for name in seen[:limit]:
+    print(name)
+' "$HOTNESS_LIMIT"
 }
 
 fetch_google() {
-  curl -sL --max-time 8 "https://trends.google.com/trends/trendingsearches/daily/rss?geo=${HOTNESS_GEO}" | \
-    python3 - <<'PY'
+  # Use `python3 -c` (not a heredoc) so stdin stays connected to curl's output.
+  curl -sL --max-time 15 "https://trends.google.com/trending/rss?geo=${HOTNESS_GEO}" | \
+    python3 -c '
 import sys, xml.etree.ElementTree as ET
 xml = sys.stdin.read()
 if not xml.strip():
     sys.exit(0)
-root = ET.fromstring(xml)
-items = root.findall('.//item')
+try:
+    root = ET.fromstring(xml)
+except ET.ParseError:
+    sys.exit(0)
 limit = int(sys.argv[1])
-for item in items[:limit]:
-    title = item.findtext('title', default='').strip()
+for item in root.findall(".//item")[:limit]:
+    title = (item.findtext("title") or "").strip()
     if title:
         print(title)
-PY
-"$HOTNESS_LIMIT"
+' "$HOTNESS_LIMIT"
 }
 
 write_cache() {
   local ts
   ts=$(now_epoch)
-  python3 - <<'PY' "$ts"
-import json, sys
+  WRITE_TS="$ts" WRITE_GOOGLE="$1" WRITE_GITHUB="$2" python3 - <<'PY'
+import json, os
 path = "/tmp/myisland_hotness_cache.json"
-lines = sys.stdin.read().splitlines()
-section = "google"
 store = {
-    "timestamp": int(sys.argv[1]),
-    "google": [],
-    "github": []
+    "timestamp": int(os.environ.get("WRITE_TS", "0") or 0),
+    "google": [line.strip() for line in os.environ.get("WRITE_GOOGLE", "").splitlines() if line.strip()],
+    "github": [line.strip() for line in os.environ.get("WRITE_GITHUB", "").splitlines() if line.strip()],
 }
-for line in lines:
-    if line.strip() == "--":
-        section = "github"
-        continue
-    if not line.strip():
-        continue
-    store[section].append(line.strip())
 with open(path, "w") as f:
     json.dump(store, f, ensure_ascii=True, indent=2)
 PY
 }
 
 fetch_all() {
-  local google github
+  local google github out_g out_h
   google=""
   github=""
+  out_g=$(mktemp /tmp/myisland_hotness_g.XXXXXX)
+  out_h=$(mktemp /tmp/myisland_hotness_h.XXXXXX)
 
+  # Fetch both sources in parallel so a slow endpoint does not double the wait.
   if echo ",${HOTNESS_SOURCES}," | grep -qi ",google,"; then
-    google=$(fetch_google || true)
+    ( fetch_google > "$out_g" 2>/dev/null || true ) &
   fi
   if echo ",${HOTNESS_SOURCES}," | grep -qi ",github,"; then
-    github=$(fetch_github || true)
+    ( fetch_github > "$out_h" 2>/dev/null || true ) &
   fi
+  wait
+
+  google=$(cat "$out_g" 2>/dev/null || true)
+  github=$(cat "$out_h" 2>/dev/null || true)
+  rm -f "$out_g" "$out_h"
 
   if [ -z "$google" ] && [ -z "$github" ] && [ -f "$CACHE_FILE" ]; then
     # Keep old cache if fetch failed
     return
   fi
 
-  { echo "$google"; echo "--"; echo "$github"; } | write_cache
+  write_cache "$google" "$github"
 }
 
 summary_text() {
@@ -119,8 +137,8 @@ summary_text() {
     echo "(No cache yet)"
     return
   fi
-  python3 - <<'PY'
-import json, time
+  python3 - "$HOTNESS_LIMIT" <<'PY'
+import json, sys, time
 path = "/tmp/myisland_hotness_cache.json"
 try:
     data=json.load(open(path))
@@ -128,7 +146,7 @@ except Exception:
     print("(Cache corrupted)")
     raise SystemExit(0)
 
-limit = 5
+limit = int(sys.argv[1])
 
 ts=int(data.get("timestamp", 0))
 if ts:
@@ -163,7 +181,12 @@ PY
 show_dialog() {
   local text
   text=$(summary_text)
-  osascript -e "display dialog \"$text\" with title \"MyIsland Hotness\" buttons {\"OK\"} default button 1" >/dev/null 2>&1
+  # Pass text as argv so quotes/backslashes in titles cannot break AppleScript.
+  osascript - "$text" 2>/dev/null <<'APPLESCRIPT'
+on run argv
+    display dialog (item 1 of argv) with title "MyIsland Hotness" buttons {"OK"} default button 1
+end run
+APPLESCRIPT
 }
 
 main() {

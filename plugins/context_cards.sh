@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 CONTEXT_CARDS=${CONTEXT_CARDS:-"app,media,focus,system"}
 
@@ -50,17 +50,44 @@ media_now_playing() {
 }
 
 focus_status() {
-  local dnd
-  dnd=$(defaults -currentHost read com.apple.notificationcenterui doNotDisturb 2>/dev/null || true)
-  if [ "$dnd" = "1" ] || [ "$dnd" = "true" ]; then
-    echo "On"
-    return
-  fi
-  if [ -z "$dnd" ]; then
-    echo "(unknown)"
-    return
-  fi
-  echo "Off"
+  # macOS 12+ keeps Focus assertions in ~/Library/DoNotDisturb/DB/Assertions.json.
+  local out
+  out=$(python3 - <<'PY'
+import json, os
+path = os.path.expanduser("~/Library/DoNotDisturb/DB/Assertions.json")
+try:
+    data = json.load(open(path))
+except Exception:
+    print("(unknown)")
+    raise SystemExit(0)
+records = []
+try:
+    records = data["data"][0].get("storeAssertionRecords") or []
+except Exception:
+    pass
+if not records:
+    print("Off")
+    raise SystemExit(0)
+names = {
+    "com.apple.donotdisturb.mode.default": "Do Not Disturb",
+    "com.apple.focus.work": "Work",
+    "com.apple.focus.personal": "Personal",
+    "com.apple.focus.sleep": "Sleep",
+    "com.apple.focus.reduce-interruptions": "Reduce Interruptions",
+}
+active = []
+for rec in records:
+    details = rec.get("assertionDetails") or {}
+    ident = details.get("assertionDetailsModeIdentifier") or details.get("assertionDetailsIdentifier") or ""
+    if not ident:
+        continue
+    name = names.get(ident, ident.rsplit(".", 1)[-1].replace("-", " ").title())
+    if name not in active:
+        active.append(name)
+print(", ".join(active) if active else "On")
+PY
+  ) || true
+  echo "${out:-(unknown)}"
 }
 
 system_status() {
@@ -70,15 +97,13 @@ system_status() {
   if command -v brightness >/dev/null 2>&1; then
     bri=$(brightness -l | awk '/brightness/ {print $4}' | head -n1)
     bri=${bri:-0}
-    bri=$(python3 - <<'PY'
+    bri=$(python3 -c '
 import sys
 try:
-    v=float(sys.argv[1])
-    print(int(v*100))
+    print(int(float(sys.argv[1]) * 100))
 except Exception:
     print("?")
-PY
-"$bri")
+' "$bri")
   else
     bri="?"
   fi
@@ -117,21 +142,26 @@ show_dialog() {
   fi
 
   if has_card "media"; then
-    [ -n "$text" ] && text+="\n"
+    if [ -n "$text" ]; then text+="\n"; fi
     text+="Media: $media"
   fi
 
   if has_card "focus"; then
-    [ -n "$text" ] && text+="\n"
+    if [ -n "$text" ]; then text+="\n"; fi
     text+="Focus: $focus"
   fi
 
   if has_card "system"; then
-    [ -n "$text" ] && text+="\n"
+    if [ -n "$text" ]; then text+="\n"; fi
     text+="System: $sys"
   fi
 
-  osascript -e "display dialog \"$text\" with title \"MyIsland Context\" buttons {\"OK\"} default button 1" >/dev/null 2>&1
+  # Pass text as argv so quotes/backslashes in window titles cannot break AppleScript.
+  osascript - "$text" 2>/dev/null <<'APPLESCRIPT'
+on run argv
+    display dialog (item 1 of argv) with title "MyIsland Context" buttons {"OK"} default button 1
+end run
+APPLESCRIPT
 }
 
 show_dialog

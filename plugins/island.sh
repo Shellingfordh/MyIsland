@@ -1,7 +1,7 @@
 #!/bin/bash
 # 增加路径定义，防止 osascript 找不到环境
 SCRIPT_PATH=$(realpath "$0")
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 # User overrides
 USER_CONFIG="$HOME/.config/sketchybar/userconfig.sh"
@@ -65,11 +65,8 @@ ARCH=$(uname -m)
 STATE_FILE="/tmp/sketchybar_island_state"
 AUTH_FLAG="/tmp/sketchybar_island_auth_done"
 
-# 核心：通过检测内置显示器属性判断是否有“物理刘海” (Notch)
-HAS_NOTCH=$(ioreg -n AppleType6Display | grep -i "is-built-in" | grep -i "display-subsystem-id" | wc -l)
-
 # 智能探测：改为正则匹配
-CHECK_TOP_OCCUPIED=$(osascript -e 'tell application "System Events" to return exists (first process whose (name matches "(?i).*notch.*|.*island.*|.*dynamic.*|.*nook.*|.*land.*"))' 2>/dev/null)
+CHECK_TOP_OCCUPIED=$(osascript -e 'tell application "System Events" to return exists (first process whose (name matches "(?i).*notch.*|.*island.*|.*dynamic.*|.*nook.*"))' 2>/dev/null)
 
 # --- 0.1 Locale (UI language) ---
 APPLE_LANG=$(plutil -extract AppleLanguages.0 raw -o - "$HOME/Library/Preferences/.GlobalPreferences.plist" 2>/dev/null)
@@ -107,7 +104,6 @@ loc() {
 
 STR_INIT_TITLE=$(loc "Island" "药丸")
 STR_INIT_SUB=$(loc "Permissions & Matrix Checked" "权限与矩阵检查完成")
-STR_SIRI=$(loc "Siri" "Siri")
 STR_NOW_PLAYING=$(loc "Now Playing" "正在播放")
 STR_LAUNCHPAD=$(loc "All Apps" "全部应用")
 STR_NOTIFICATION_CENTER=$(loc "Notification Center" "通知中心")
@@ -117,20 +113,8 @@ STR_MUTED=$(loc "Muted" "已静音")
 STR_UNMUTED=$(loc "Unmuted" "已取消静音")
 STR_BRIGHTNESS_UP=$(loc "Brightness +" "亮度 +")
 STR_BRIGHTNESS_DOWN=$(loc "Brightness -" "亮度 -")
-STR_AGENT_SET=$(loc "Agent set to" "已设置代理")
-STR_OPENAI_KEY_MISSING=$(loc "OpenAI API key missing" "OpenAI API Key 缺失")
-STR_IRONCLAW_NOT_FOUND=$(loc "Ironclaw not found" "Ironclaw 未找到")
-STR_GLM_NOT_FOUND=$(loc "GLM not found" "GLM 未找到")
-STR_PROMPT_IRONCLAW=$(loc "Ironclaw prompt" "Ironclaw 输入")
-STR_PROMPT_OPENAI=$(loc "OpenAI prompt" "OpenAI 输入")
-STR_PROMPT_GLM=$(loc "GLM prompt" "GLM 输入")
-STR_PROMPT_CUSTOM=$(loc "Custom prompt" "自定义输入")
-
-STR_SETTINGS_TITLE=$(loc "Island Agent" "药丸代理")
-STR_SETTINGS_PROMPT=$(loc "Select default agent" "选择默认代理")
-STR_SETTINGS_OPENAI_MODEL=$(loc "OpenAI model" "OpenAI 模型")
-STR_SETTINGS_CUSTOM_CMD=$(loc "Custom agent command" "自定义代理命令")
-STR_CUSTOM_CMD_MISSING=$(loc "Custom command missing" "自定义命令缺失")
+STR_MENU_TITLE=$(loc "MyIsland" "药丸")
+STR_MENU_PROMPT=$(loc "Choose an action" "选择操作")
 STR_FLUX=$(loc "Flux" "夜间护眼")
 STR_FLUX_TOGGLE=$(loc "Toggle Flux" "切换护眼")
 STR_FLUX_SUN=$(loc "Sunset to Sunrise" "日落到日出")
@@ -151,20 +135,6 @@ STR_HOTNESS_TRAY=$(loc "Hotness Tray" "热度托盘")
 STR_HOTNESS_TOGGLE=$(loc "Hotness Toggle" "热度开关")
 STR_HOTNESS_REFRESH=$(loc "Hotness Refresh" "热度刷新")
 STR_CONTEXT_CARDS=$(loc "Context Cards" "上下文卡片")
-
-# --- 0.2 Agent config ---
-AGENT_CONF="$HOME/.config/sketchybar/agent.conf"
-AGENT_PROVIDER="siri"
-OPENAI_MODEL="gpt-4o"
-OPENAI_BASE_URL="https://api.openai.com/v1"
-OPENAI_API_KEY="${OPENAI_API_KEY:-}"
-IRONCLAW_ARGS=""
-CUSTOM_COMMAND=""
-
-if [ -f "$AGENT_CONF" ]; then
-    # shellcheck disable=SC1090
-    source "$AGENT_CONF"
-fi
 
 # --- 1. Positioning (driven by sketchybarrc) ---
 ISLAND_BG_HEIGHT=${ISLAND_BG_HEIGHT:-38}
@@ -267,6 +237,15 @@ clamp() {
     echo "$v"
 }
 
+# 标题等动态文本里可能含 "|"，会破坏 "STATE|COLOR|TITLE|ICON" 状态行，统一替换掉。
+sanitize() {
+    local s="$1"
+    s=${s//|/·}
+    s=${s//$'\n'/ }
+    s=${s//$'\r'/ }
+    printf '%s' "$s"
+}
+
 adjust_volume() {
     local delta=$1
     local cur new
@@ -326,9 +305,16 @@ now_ms() {
     perl -MTime::HiRes=time -e 'printf "%d", time()*1000'
 }
 
+# Ask for text input. Text is passed as argv so quotes/backslashes cannot break AppleScript.
 prompt_user() {
     local prompt_title="$1"
-    osascript -e "text returned of (display dialog "'"$prompt_title"'" default answer "")" 2>/dev/null
+    osascript - "$prompt_title" 2>/dev/null <<'APPLESCRIPT'
+on run argv
+    set promptTitle to item 1 of argv
+    set reply to display dialog promptTitle default answer ""
+    return text returned of reply
+end run
+APPLESCRIPT
 }
 
 open_app_quick_switch() {
@@ -536,268 +522,68 @@ toggle_glass() {
     fi
 }
 
+# AppleScript-safe dialog helper: pass strings as argv, never interpolate into the script.
+osa_choose() {
+    # $1=title $2=prompt, remaining args = list items
+    local title="$1" prompt="$2"
+    shift 2
+    osascript - "$title" "$prompt" "$@" 2>/dev/null <<'APPLESCRIPT' | tr -d '\r'
+on run argv
+    set theTitle to item 1 of argv
+    set thePrompt to item 2 of argv
+    set theItems to items 3 thru -1 of argv
+    set choice to choose from list theItems with title theTitle with prompt thePrompt
+    if choice is false then return ""
+    return item 1 of choice
+end run
+APPLESCRIPT
+}
+
+MENU_ITEMS=(
+    "Quick Switch" "Audio Panel" "Toggle Mute" "Toggle Glass"
+    "Flux Toggle" "Flux Sunset" "Flux Schedule" "Flux Temp" "Flux Warm" "Flux Neutral" "Flux Cool" "Flux Movie"
+    "Tray Clipboard" "Tray Downloads" "Tray Desktop" "Tray AirDrop"
+    "Drop Box" "Drop → Downloads" "Drop → Desktop" "Drop → Clipboard" "Drop → AirDrop"
+    "Context Cards" "Hotness Tray" "Hotness Toggle" "Hotness Refresh"
+)
+
 open_settings() {
     local choice
-    choice=$(osascript -e "choose from list {\"Siri\",\"Ironclaw\",\"OpenAI\",\"GLM\",\"Custom\",\"Quick Switch\",\"Audio Panel\",\"Toggle Mute\",\"Toggle Glass\",\"Flux Toggle\",\"Flux Sunset\",\"Flux Schedule\",\"Flux Temp\",\"Flux Warm\",\"Flux Neutral\",\"Flux Cool\",\"Flux Movie\",\"Tray Clipboard\",\"Tray Downloads\",\"Tray Desktop\",\"Tray AirDrop\",\"Drop Box\",\"Drop → Downloads\",\"Drop → Desktop\",\"Drop → Clipboard\",\"Drop → AirDrop\",\"Context Cards\",\"Hotness Tray\",\"Hotness Toggle\",\"Hotness Refresh\"} with title \"$STR_SETTINGS_TITLE\" with prompt \"$STR_SETTINGS_PROMPT\"" 2>/dev/null | tr -d '\r')
+    choice=$(osa_choose "$STR_MENU_TITLE" "$STR_MENU_PROMPT" "${MENU_ITEMS[@]}")
     [ -z "$choice" ] && return
-    [ "$choice" = "false" ] && return
 
-    local model="$OPENAI_MODEL"
-    local custom_cmd=""
-
-    if [ "$choice" = "OpenAI" ]; then
-        model=$(osascript -e "text returned of (display dialog \"$STR_SETTINGS_OPENAI_MODEL\" default answer \"gpt-4o\")" 2>/dev/null | tr -d '\r')
-        [ -z "$model" ] && model="$OPENAI_MODEL"
-    fi
-
-    if [ "$choice" = "Custom" ]; then
-        custom_cmd=$(osascript -e "text returned of (display dialog \"$STR_SETTINGS_CUSTOM_CMD\" default answer \"\")" 2>/dev/null | tr -d '\r')
-    fi
-
-    if [ "$choice" = "Quick Switch" ]; then
-        open_app_quick_switch
-        return
-    fi
-
-    if [ "$choice" = "Audio Panel" ]; then
-        show_audio_panel
-        return
-    fi
-
-    if [ "$choice" = "Toggle Mute" ]; then
-        toggle_mute
-        return
-    fi
-
-    if [ "$choice" = "Toggle Glass" ]; then
-        toggle_glass
-        return
-    fi
-
-    if [ "$choice" = "Flux Toggle" ]; then
-        nightshift_toggle
-        return
-    fi
-
-    if [ "$choice" = "Flux Sunset" ]; then
-        nightshift_schedule_sun
-        return
-    fi
-
-    if [ "$choice" = "Flux Schedule" ]; then
-        nightshift_schedule_custom
-        return
-    fi
-
-    if [ "$choice" = "Flux Temp" ]; then
-        nightshift_temp
-        return
-    fi
-
-    if [ "$choice" = "Flux Warm" ]; then
-        nightshift_preset 30
-        return
-    fi
-
-    if [ "$choice" = "Flux Neutral" ]; then
-        nightshift_preset 50
-        return
-    fi
-
-    if [ "$choice" = "Flux Cool" ]; then
-        nightshift_preset 70
-        return
-    fi
-
-    if [ "$choice" = "Flux Movie" ]; then
-        movie_mode_toggle
-        return
-    fi
-
-    if [ "$choice" = "Tray Clipboard" ]; then
-        tray_show_clipboard
-        return
-    fi
-
-    if [ "$choice" = "Tray Downloads" ]; then
-        tray_open_downloads
-        return
-    fi
-
-    if [ "$choice" = "Tray Desktop" ]; then
-        tray_open_desktop
-        return
-    fi
-
-    if [ "$choice" = "Tray AirDrop" ]; then
-        tray_open_airdrop
-        return
-    fi
-
-    if [ "$choice" = "Drop Box" ]; then
-        drop_open_folder
-        return
-    fi
-
-    if [ "$choice" = "Drop → Downloads" ]; then
-        drop_set_target "downloads"
-        return
-    fi
-
-    if [ "$choice" = "Drop → Desktop" ]; then
-        drop_set_target "desktop"
-        return
-    fi
-
-    if [ "$choice" = "Drop → Clipboard" ]; then
-        drop_set_target "clipboard"
-        return
-    fi
-
-    if [ "$choice" = "Drop → AirDrop" ]; then
-        drop_set_target "airdrop"
-        return
-    fi
-
-    if [ "$choice" = "Context Cards" ]; then
-        context_cards_show
-        return
-    fi
-
-    if [ "$choice" = "Hotness Tray" ]; then
-        hotness_show
-        return
-    fi
-
-    if [ "$choice" = "Hotness Toggle" ]; then
-        hotness_toggle
-        return
-    fi
-
-    if [ "$choice" = "Hotness Refresh" ]; then
-        hotness_refresh
-        return
-    fi
-
-    local provider
-    provider=$(echo "$choice" | tr "A-Z" "a-z")
-
-    cat > "$AGENT_CONF" <<EOF
-AGENT_PROVIDER="$provider"
-OPENAI_MODEL="$model"
-OPENAI_BASE_URL="$OPENAI_BASE_URL"
-CUSTOM_COMMAND="$custom_cmd"
-# Set OPENAI_API_KEY in your shell env or add it here if you want it persisted
-EOF
-
-    set_control_cache "$STR_AGENT_SET $choice" "⚙️"
-}
-
-openai_request() {
-    local prompt="$1"
-    if [ -z "$OPENAI_API_KEY" ]; then
-        set_control_cache "$STR_OPENAI_KEY_MISSING" "⚠️"
-        return
-    fi
-    local payload
-    payload=$(python3 - <<'PY2'
-import json,sys
-model=sys.argv[1]
-prompt=sys.argv[2]
-print(json.dumps({"model": model, "messages":[{"role":"user","content":prompt}]}))
-PY2
-"$OPENAI_MODEL" "$prompt")
-
-    local resp
-    resp=$(curl -s "$OPENAI_BASE_URL/chat/completions"       -H "Authorization: Bearer $OPENAI_API_KEY"       -H "Content-Type: application/json"       -d "$payload")
-
-    local answer
-    answer=$(python3 - <<'PY2'
-import json,sys
-try:
-    data=json.load(sys.stdin)
-    msg=data["choices"][0]["message"]["content"]
-    print(msg.strip())
-except Exception:
-    print("OpenAI error")
-PY2
-<<< "$resp")
-
-    osascript -e 'display notification "'"$answer"'" with title "OpenAI"' >/dev/null 2>&1
-    set_control_cache "OpenAI" "✨"
-}
-
-ironclaw_request() {
-    local prompt="$1"
-    if ! command -v ironclaw >/dev/null 2>&1; then
-        set_control_cache "$STR_IRONCLAW_NOT_FOUND" "⚠️"
-        return
-    fi
-    ironclaw -m "$prompt" --cli-only --no-onboard $IRONCLAW_ARGS >/dev/null 2>&1 &
-    set_control_cache "Ironclaw" "🧠"
-}
-custom_request() {
-    local prompt="$1"
-    if [ -z "$CUSTOM_COMMAND" ]; then
-        set_control_cache "$STR_CUSTOM_CMD_MISSING" "⚠️"
-        return
-    fi
-    if echo "$CUSTOM_COMMAND" | grep -q "{prompt}"; then
-        cmd=${CUSTOM_COMMAND//\{prompt\}/"$prompt"}
-    else
-        cmd="$CUSTOM_COMMAND $prompt"
-    fi
-    eval "$cmd" >/dev/null 2>&1 &
-    set_control_cache "Custom" "⚙️"
-}
-
-
-glm_request() {
-    local prompt="$1"
-    if ! command -v glm >/dev/null 2>&1; then
-        set_control_cache "$STR_GLM_NOT_FOUND" "⚠️"
-        return
-    fi
-    glm "$prompt" >/dev/null 2>&1 &
-    set_control_cache "GLM" "🧪"
-}
-
-dispatch_agent() {
-    local prompt
-    case "$AGENT_PROVIDER" in
-        siri)
-            open -a "Siri" >/dev/null 2>&1
-            set_control_cache "$STR_SIRI" "🌀"
-            ;;
-        ironclaw)
-            prompt=$(prompt_user "$STR_PROMPT_IRONCLAW")
-            [ -z "$prompt" ] && return
-            ironclaw_request "$prompt"
-            ;;
-        openai)
-            prompt=$(prompt_user "$STR_PROMPT_OPENAI")
-            [ -z "$prompt" ] && return
-            openai_request "$prompt"
-            ;;
-        glm)
-            prompt=$(prompt_user "$STR_PROMPT_GLM")
-            [ -z "$prompt" ] && return
-            glm_request "$prompt"
-            ;;
-        custom)
-            prompt=$(prompt_user "$STR_PROMPT_CUSTOM")
-            [ -z "$prompt" ] && return
-            custom_request "$prompt"
-            ;;
-        *)
-            open -a "Siri" >/dev/null 2>&1
-            set_control_cache "$STR_SIRI" "🌀"
-            ;;
+    case "$choice" in
+        "Quick Switch") open_app_quick_switch ;;
+        "Audio Panel") show_audio_panel ;;
+        "Toggle Mute") toggle_mute ;;
+        "Toggle Glass") toggle_glass ;;
+        "Flux Toggle") nightshift_toggle ;;
+        "Flux Sunset") nightshift_schedule_sun ;;
+        "Flux Schedule") nightshift_schedule_custom ;;
+        "Flux Temp") nightshift_temp ;;
+        "Flux Warm") nightshift_preset 30 ;;
+        "Flux Neutral") nightshift_preset 50 ;;
+        "Flux Cool") nightshift_preset 70 ;;
+        "Flux Movie") movie_mode_toggle ;;
+        "Tray Clipboard") tray_show_clipboard ;;
+        "Tray Downloads") tray_open_downloads ;;
+        "Tray Desktop") tray_open_desktop ;;
+        "Tray AirDrop") tray_open_airdrop ;;
+        "Drop Box") drop_open_folder ;;
+        "Drop → Downloads") drop_set_target "downloads" ;;
+        "Drop → Desktop") drop_set_target "desktop" ;;
+        "Drop → Clipboard") drop_set_target "clipboard" ;;
+        "Drop → AirDrop") drop_set_target "airdrop" ;;
+        "Context Cards") context_cards_show ;;
+        "Hotness Tray") hotness_show ;;
+        "Hotness Toggle") hotness_toggle ;;
+        "Hotness Refresh") hotness_refresh ;;
     esac
 }
 
+# Single click opens the control menu (same as right click).
 handle_single_click() {
-    dispatch_agent
+    open_settings
 }
 
 handle_double_click() {
@@ -1035,39 +821,37 @@ get_info() {
         fi
         return
     fi
-    # 0.5 全局播放检测（不依赖前台）
+    # 0.5 全局播放检测（不依赖前台）；先用 pgrep 过滤，避免每次 tick 都发 osascript
     local play_state title artist
-    play_state=$(osascript -e 'tell application "Spotify" to if it is running then player state as string else "stopped"' 2>/dev/null)
-    if [ "$play_state" = "playing" ]; then
-        title=$(osascript -e 'tell application "Spotify" to name of current track' 2>/dev/null)
-        artist=$(osascript -e 'tell application "Spotify" to artist of current track' 2>/dev/null)
-        if should_switch_state "PLAY"; then
-            echo "PLAY|$(get_app_color "Spotify" "com.spotify.client")|$STR_NOW_PLAYING · ${title} — ${artist}|🎵"; return
+    if pgrep -x "Spotify" >/dev/null 2>&1; then
+        play_state=$(osascript -e 'tell application "Spotify" to if it is running then player state as string else "stopped"' 2>/dev/null)
+        if [ "$play_state" = "playing" ]; then
+            title=$(osascript -e 'tell application "Spotify" to name of current track' 2>/dev/null)
+            artist=$(osascript -e 'tell application "Spotify" to artist of current track' 2>/dev/null)
+            if should_switch_state "PLAY"; then
+                echo "PLAY|$(get_app_color "Spotify" "com.spotify.client")|$STR_NOW_PLAYING · $(sanitize "$title") — $(sanitize "$artist")|🎵"; return
+            fi
         fi
     fi
-    play_state=$(osascript -e 'tell application "Music" to if it is running then player state as string else "stopped"' 2>/dev/null)
-    if [ "$play_state" = "playing" ]; then
-        title=$(osascript -e 'tell application "Music" to name of current track' 2>/dev/null)
-        artist=$(osascript -e 'tell application "Music" to artist of current track' 2>/dev/null)
-        if should_switch_state "PLAY"; then
-            echo "PLAY|$(get_app_color "Music" "com.apple.Music")|$STR_NOW_PLAYING · ${title} — ${artist}|🎵"; return
+    if pgrep -x "Music" >/dev/null 2>&1; then
+        play_state=$(osascript -e 'tell application "Music" to if it is running then player state as string else "stopped"' 2>/dev/null)
+        if [ "$play_state" = "playing" ]; then
+            title=$(osascript -e 'tell application "Music" to name of current track' 2>/dev/null)
+            artist=$(osascript -e 'tell application "Music" to artist of current track' 2>/dev/null)
+            if should_switch_state "PLAY"; then
+                echo "PLAY|$(get_app_color "Music" "com.apple.Music")|$STR_NOW_PLAYING · $(sanitize "$title") — $(sanitize "$artist")|🎵"; return
+            fi
         fi
     fi
-    # 强力初始化：如果是初次运行或 update 触发，确保不卡 Loading
-    if [[ "$SENDER" == "island_update" || "$SENDER" == "forced" ]]; then
-        echo "IDLE|$RAINBOW_BREATH_COLOR||"
-        return
-    fi
-    # ... 原有的通知检测逻辑 ...
     # 3a. 通知检测 (缓存优先，不改动)
     NOTIF_CACHE="/tmp/sketchybar_island_notif"
     if [ "$SENDER" = "notification_occurrence" ]; then
-        echo "$(date +%s)|$INFO" > "$NOTIF_CACHE"
+        echo "$(date +%s)|$(sanitize "$INFO")" > "$NOTIF_CACHE"
     fi
     if [ -f "$NOTIF_CACHE" ]; then
         NOTIF_DATA=$(cat "$NOTIF_CACHE")
         NOTIF_TIME=$(echo "$NOTIF_DATA" | cut -d'|' -f1)
-        NOTIF_MSG=$(echo "$NOTIF_DATA" | cut -d'|' -f2)
+        NOTIF_MSG=$(echo "$NOTIF_DATA" | cut -d'|' -f2-)
         if [ $(( $(date +%s) - NOTIF_TIME )) -lt 5 ]; then
             if should_switch_state "NOTIF"; then
                 echo "NOTIF|0xffffffff:0xff888888|$NOTIF_MSG|🔔"; return
@@ -1093,9 +877,9 @@ get_info() {
         echo "IDLE|$RAINBOW_BREATH_COLOR||"; return
     fi
 
-    # 正常解析
-    FRONT=$(echo "$INFO_RAW" | awk -F', ' '{print $1}')
-    BUNDLE=$(echo "$INFO_RAW" | awk -F', ' '{print $2}')
+    # 正常解析：osascript 返回 "AppName,bundle.id"（逗号后可能无空格）
+    BUNDLE=$(printf '%s' "${INFO_RAW##*,}" | sed 's/^ *//;s/ *$//')
+    FRONT=$(sanitize "$(printf '%s' "${INFO_RAW%,*}" | sed 's/^ *//;s/ *$//')")
 
     # 3c. 播放器检测 (只查询当前前台进程，不再轮询列表)
     PLAYERS_BUNDLES="com.spotify.client|com.apple.Music|com.netease.163music|com.tencent.QQMusic"
@@ -1104,7 +888,7 @@ get_info() {
         if [ "$STATE" = "playing" ]; then
             TITLE=$(osascript -e "tell application \"$FRONT\" to name of current track" 2>/dev/null)
             if should_switch_state "PLAY"; then
-                echo "PLAY|$(get_app_color "$FRONT" "$BUNDLE")|$STR_NOW_PLAYING · $TITLE|🎵"; return
+                echo "PLAY|$(get_app_color "$FRONT" "$BUNDLE")|$STR_NOW_PLAYING · $(sanitize "$TITLE")|🎵"; return
             fi
         fi
     fi
@@ -1119,9 +903,9 @@ get_info() {
             browser_data=$(osascript -e "tell application \"$FRONT\" to tell front window to get {title of active tab, URL of active tab}" 2>/dev/null)
         fi
 
-        # 处理返回的数据
-        TITLE=$(echo "$browser_data" | cut -d',' -f1 | sed 's/^ //')
-        URL=$(echo "$browser_data" | cut -d',' -f2 | sed 's/^ //')
+        # 处理返回的数据：URL 不含逗号，标题可能含逗号，所以从最后一个逗号切分
+        URL=$(printf '%s' "${browser_data##*,}" | sed 's/^ *//;s/ *$//')
+        TITLE=$(sanitize "$(printf '%s' "${browser_data%,*}" | sed 's/^ *//;s/ *$//')")
 
         # 1. 特殊流光 (Gemini/iCloud)
         if [[ "$TITLE" == *"Gemini"* || "$TITLE" == *"iCloud"* ]]; then
@@ -1272,6 +1056,8 @@ STATE_FILE="/tmp/sketchybar_island_state"
 
 LAST_STATE=$(cat "$STATE_FILE")
 DATA=$(get_info)
+# 状态机在切换节流时会返回空，此时保留上一次渲染，避免把岛刷成空白。
+[ -z "$DATA" ] && exit 0
 IFS='|' read -r STATUS COLOR TITLE ICON <<< "$DATA"
 
 # 提取主色

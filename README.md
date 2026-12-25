@@ -27,8 +27,8 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 - **Notch‑aware layout**: perfectly centered on notch and non‑notch Macs.
 - **OSD 替代**：音量/亮度变化由药丸原生展示。
 - **OSD replacement**: native‑feeling volume/brightness feedback.
-- **右键控制中心**：Flux、托盘、快速切换、玻璃层、Agent。
-- **Right‑click control center**: Flux, Tray, Quick Switch, Glass, Agent.
+- **控制菜单**：Flux、托盘、快速切换、玻璃层、Drop Box、Context Cards、Hotness。
+- **Control menu**: Flux, Tray, Quick Switch, Glass, Drop Box, Context Cards, Hotness.
 - **Drop Box 投递箱**：拖拽文件 → Downloads / Desktop / Clipboard / AirDrop。
 - **Drop Box workflow**: drag files → Downloads / Desktop / Clipboard / AirDrop.
 - **系统语言适配**：自动本地化，可手动覆盖。
@@ -45,7 +45,7 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 
 ![MyIsland Screenshot 1](assets/screenshot-1.svg)
 
-**2）右键菜单** / Right‑click menu (Agent / Flux / Tray / Quick Switch)
+**2）控制菜单** / Control menu (Flux / Tray / Quick Switch / Drop Box)
 
 ![MyIsland Screenshot 2](assets/screenshot-2.svg)
 
@@ -56,35 +56,43 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 ---
 
 ## 快速开始 / Quick Start
-1. 复制仓库到 `~/.config/sketchybar/`。
-1. Copy this repo to `~/.config/sketchybar/`.
-2. 赋予脚本执行权限：
+1. 安装 SketchyBar：
    ```bash
-   chmod +x ~/.config/sketchybar/sketchybarrc ~/.config/sketchybar/plugins/*.sh
+   brew tap FelixKratz/formulae
+   brew install sketchybar
    ```
-2. Make scripts executable (same command as above).
-3. 重启 SketchyBar：
+1. Install SketchyBar (same commands as above).
+2. 运行安装脚本（复制配置到 `~/.config/sketchybar/`、备份旧配置、安装通知监听 LaunchAgent）：
    ```bash
-   brew services restart sketchybar
+   ./scripts/install.sh
    ```
-3. Restart SketchyBar (same command as above).
+2. Run the installer (copies config to `~/.config/sketchybar/`, backs up the old one, installs the notifier LaunchAgent; same command as above).
+3. 启动 SketchyBar：
+   ```bash
+   brew services start sketchybar
+   ```
+3. Start SketchyBar (same command as above).
+4. 自检：
+   ```bash
+   ./scripts/doctor.sh
+   ```
+4. Verify the setup (same command as above).
 
-可选：打开 `MyIsland.dmg`，图形化浏览与复制配置。
-Optional: open `MyIsland.dmg` for a GUI copy.
+卸载：`./scripts/uninstall.sh`（Uninstall: same command）。
 
 ---
 
 ## 操作与交互 / Controls
-- **单击**：唤起 Siri / Agent。
-- **Single click**: open Siri / Agent.
+- **单击**：打开控制菜单（Quick Switch / 音频 / Flux / 托盘 / Drop Box / Context Cards / Hotness）。
+- **Single click**: open the control menu (Quick Switch / Audio / Flux / Tray / Drop Box / Context Cards / Hotness).
 - **双击**：Launchpad。
 - **Double click**: Launchpad.
 - **滚轮**：音量（普通滚动），亮度（Shift + 滚动）。
 - **Scroll**: volume (normal), brightness (Shift + scroll).
 - **键盘音量/亮度**：药丸自动显示变化。
 - **Keyboard volume/brightness**: pill shows changes automatically.
-- **右键菜单**：设置、Flux、托盘、快速切换、玻璃层、Drop Box。
-- **Right click**: Settings, Flux, Tray, Quick Switch, Glass, Drop Box.
+- **右键菜单**：与单击相同的控制菜单（Flux、托盘、快速切换、玻璃层、Drop Box、Context Cards、Hotness）。
+- **Right click**: same control menu as single click (Flux, Tray, Quick Switch, Glass, Drop Box, Context Cards, Hotness).
 - **Flux 预设**：暖/中/冷三档 + 自定义时间/色温。
 - **Flux presets**: warm/neutral/cool + custom schedule/temp.
 - **上下文卡片**：右键菜单可查看当前 App / 媒体 / Focus / 系统状态。
@@ -110,56 +118,34 @@ Default folder: `~/Downloads/MyIslandDrop` (override with `USER_DROP_DIR`).
 
 ---
 
-## Agent & AI
-药丸可作为轻量菜单栏助手（可选）：
-The pill can also act as a lightweight menu bar assistant:
-- **Siri**（默认）
-- **Siri** (default)
-- **OpenAI**（使用 `OPENAI_API_KEY` 和 `OPENAI_MODEL`）
-- **OpenAI** (uses `OPENAI_API_KEY` and `OPENAI_MODEL`)
-- **Ironclaw / GLM**（安装后可用）
-- **Ironclaw / GLM** (if installed)
-- **Custom**（自定义命令）
-- **Custom** (your own command)
-
-编辑 `~/.config/sketchybar/agent.conf`（参考 `agent.conf.example`）切换 Provider 与模型。
-Edit `~/.config/sketchybar/agent.conf` (see `agent.conf.example`) to switch provider and model.
-
----
-
 ## 配置 / Configuration
 - `userconfig.example.sh` → 复制为 `userconfig.sh`，用于位置偏移、玻璃层宽度等微调。
 - `userconfig.example.sh` → copy to `userconfig.sh` for offsets and glass width.
 - `config.example.json` → 复制为 `config.json`，用于热度/上下文开关与缓存。
 - `config.example.json` → copy to `config.json` for hotness/context toggles & cache.
-- `agent.conf.example` → 复制为 `agent.conf`，配置 Agent Provider。
-- `agent.conf.example` → copy to `agent.conf` to set provider.
 - `README_CONFIG.md` → 深入文档（结构与实现细节）。
 - `README_CONFIG.md` → deep‑dive docs.
+- `scripts/install.sh` / `scripts/uninstall.sh` / `scripts/doctor.sh` → 安装、卸载、自检。
+- `scripts/install.sh` / `scripts/uninstall.sh` / `scripts/doctor.sh` → install, uninstall, self-check.
 
 ---
 
 ## 依赖 / Dependencies
 必需：
-- macOS + **SketchyBar**
-- `sqlite3`, `osascript`, `curl`
-- `python3`（OpenAI 请求与解析）
+- macOS + **SketchyBar**（`brew tap FelixKratz/formulae && brew install sketchybar`）
+- `osascript`, `curl`, `perl`
+- `python3`（热度解析、上下文卡片、通知监听、config.json）
 Required:
-- macOS + **SketchyBar**
-- `sqlite3`, `osascript`, `curl`
-- `python3` (OpenAI payload/parse)
+- macOS + **SketchyBar** (same install command as above)
+- `osascript`, `curl`, `perl`
+- `python3` (hotness parsing, context cards, notification watcher, config.json)
 
 可选：
+- `brightness` CLI（滚轮调亮度）
 - `nightlight` CLI（Flux 风格夜览控制）
-- `ironclaw`, `glm` 命令行（更多 Agent Provider）
-- Python 自动化（若接入自定义脚本）：
-  ```bash
-  python3 -m pip install opencv-python pyautogui
-  ```
 Optional:
+- `brightness` CLI (scroll brightness)
 - `nightlight` CLI (Flux‑style Night Shift control)
-- `ironclaw`, `glm` CLIs (extra providers)
-- Python automation (if you wire custom scripts)
 
 ---
 
@@ -170,31 +156,18 @@ MyIsland reacts only to explicit user actions. No auto‑login, no captcha autom
 ---
 
 ## 常见问题 / Troubleshooting
-- **通知不显示**：给 SketchyBar 开启“完整磁盘访问”，允许读取通知数据库。
-- **Notifications not showing**: grant Full Disk Access for SketchyBar to read Notification Center DB.
+- **通知不显示**：通知监听需要读取通知数据库，请给运行 `notifier.sh` 的进程（LaunchAgent 下的 `/bin/bash`，或终端）开启「完全磁盘访问权限」；并确认 `scripts/doctor.sh` 的通知数据库检查通过。
+- **Notifications not showing**: the watcher reads the Notification Center database; grant Full Disk Access to the process running `notifier.sh` (the `/bin/bash` LaunchAgent, or your terminal), and check `scripts/doctor.sh`.
 - **权限弹窗**：首次运行请允许 `System Events` 权限。
 - **Permission prompts**: allow `System Events` when prompted.
+- **药丸不显示**：确认 SketchyBar 已运行（`brew services start sketchybar`），并在 系统设置 → 隐私与安全性 → 辅助功能 中允许 SketchyBar。
+- **Pill not showing**: make sure SketchyBar is running and allowed in System Settings → Privacy & Security → Accessibility.
 
 ---
 
 ## 文档 / Docs
 - `README_CONFIG.md`
-- `REQUIREMENTS_v2.3.md`
-
----
-
-## 新版本预告 / Agent Next Evolution
-**Agent vNext** 要更像原生系统助理，而不是聊天窗口：  
-- **上下文感知**：理解当前应用、媒体状态、系统专注模式。  
-- **多模态**：文字 + 系统 UI 状态 + 视觉上下文（需用户确认）。  
-- **动作守护**：关键操作明确确认。  
-- **隐私优先**：默认本地、最小化数据暴露。  
-
-**Agent vNext** should feel like a native macOS assistant, not a chatbot:  
-- **Context‑aware**: understands current app, media state, and focus mode.  
-- **Multimodal**: text + UI state + visual context (user‑approved).  
-- **Action‑guarded**: explicit confirmations for key actions.  
-- **Privacy‑first**: local by default, minimal data exposure.  
+- `REQUIREMENTS_v3.0.md`
 
 ---
 

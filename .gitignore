@@ -1,3 +1,7 @@
 plugins/island_state
 .DS_Store
 .backup/
+config.json
+userconfig.sh
+agent.conf
+*.sh.x

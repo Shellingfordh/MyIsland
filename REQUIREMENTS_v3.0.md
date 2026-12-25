@@ -40,16 +40,13 @@ MyIsland v3.0 是 **macOS 菜单栏“上下文 + 热度”中枢**：
   - 右键菜单“热度托盘”面板
   - 每条仅显示标题 + 简短补充（语言/热度标记）
 
-### 3) Agent 只读模式（Final）
-- 仅输出 **上下文摘要** 或 **热度摘要**
-- 不允许触发系统级动作或自动化脚本
-- 用户主动点击后才可复制/查看详情
-
-### 4) Drop Box & Control Center（保留并完善）
+### 3) Drop Box & Control Center（保留并完善）
 - Drop Box 作为安全的“文件投递箱”保留
-- 右键菜单继续提供：
-  - 快捷入口（Drop Box / Flux / Quick Switch / Glass）
+- 单击 / 右键打开同一个控制菜单，提供：
+  - 快捷入口（Drop Box / Flux / Quick Switch / Glass / Context Cards / Hotness）
   - 安全与隐私提示（只读模式、无隐式自动化）
+
+> Agent（Siri / OpenAI / Ironclaw / GLM / Custom）已按用户决定移除，v3.0 不再包含 Agent 入口与 agent.conf。
 
 ## 体验与交互规范
 1. **只读优先**：所有信息展示默认只读
