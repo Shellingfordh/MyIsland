@@ -1,11 +1,8 @@
 #!/bin/bash
 
-MODEL_NAME=$(sysctl -n hw.model)
-ARCH=$(uname -m)
-
-HAS_NOTCH=$(ioreg -n AppleType6Display | grep -i "display-subsystem-id" | wc -l)
-
-CHECK_TOP_OCCUPIED=$(osascript -e 'tell application "System Events" to return exists (first process whose (name matches "(?i).*notch.*|.*island.*|.*dynamic.*|.*nook.*"))' 2>/dev/null)
+# MyIsland — Dynamic Island pill for SketchyBar (Liquid Glass style).
+# Geometry is measured from AppKit on every load, so it follows each display's
+# real menu bar height instead of hard-coded machine models.
 
 # User overrides
 USER_CONFIG="$HOME/.config/sketchybar/userconfig.sh"
@@ -14,158 +11,108 @@ if [ -f "$USER_CONFIG" ]; then
   source "$USER_CONFIG"
 fi
 
-BAR_HEIGHT=40
-ISLAND_BG_HEIGHT=36
-CORNER_RADIUS=18
-ICON_SIZE=16.0
-LABEL_SIZE=15.0
+# --- Liquid Glass tunables (override in userconfig.sh) ---
+GLASS_ALPHA=${USER_GLASS_ALPHA:-60}          # pill opacity, 0-100
+GLASS_ALPHA_HEX=$(printf "%02x" $(( GLASS_ALPHA * 255 / 100 )))
 
-ISLAND_Y_OFFSET=0
-ICON_Y_CALIBRATION=0
-LABEL_Y_CALIBRATION=0
+# --- Pill size ---
+ISLAND_BG_HEIGHT=${USER_ISLAND_BG_HEIGHT:-34}
+CORNER_RADIUS=$((ISLAND_BG_HEIGHT / 2))
+ICON_SIZE=13.0
+LABEL_SIZE=13.0
+ICON_Y_FINAL=${USER_ISLAND_Y_OFFSET_EXTRA:-0}
+LABEL_Y_FINAL=${USER_ISLAND_Y_OFFSET_EXTRA:-0}
 
+# --- Menu bar height per display (points) ---
+# NSScreen frame minus visibleFrame at the top edge = the system menu bar height.
+SCREEN_INFO=$(osascript -l JavaScript -e '
+  ObjC.import("AppKit");
+  var screens = $.NSScreen.screens, out = [];
+  for (var i = 0; i < screens.count; i++) {
+    var s = screens.objectAtIndex(i);
+    var f = s.frame, v = s.visibleFrame;
+    var id = s.deviceDescription.objectForKey("NSScreenNumber");
+    var top = (f.origin.y + f.size.height) - (v.origin.y + v.size.height);
+    out.push((id ? id.intValue : i) + " " + Math.round(top));
+  }
+  out.join(",");' 2>/dev/null)
+# Fallback: the classic 24pt menu bar.
+[ -z "$SCREEN_INFO" ] && SCREEN_INFO="0 24"
 
-if [[ "$ARCH" != "arm64" ]]; then
-ICON_Y_CALIBRATION=-1
-fi
+FIRST_ENTRY="${SCREEN_INFO%%,*}"
+MAIN_MBH="${FIRST_ENTRY##* }"
 
+# The bar must hold the pill on every display: pill centre = menu bar bottom edge,
+# so the bar reaches at least max(menu bar) + half the pill + a small margin.
+IFS=',' read -r -a ENTRIES <<< "$SCREEN_INFO"
+MAX_MBH=$MAIN_MBH
+for entry in "${ENTRIES[@]}"; do
+  mbh="${entry##* }"
+  [ "$mbh" -gt "$MAX_MBH" ] && MAX_MBH=$mbh
+done
+BAR_HEIGHT=$(( MAX_MBH + ISLAND_BG_HEIGHT / 2 + 8 ))
+BAR_HEIGHT=$(( BAR_HEIGHT + BAR_HEIGHT % 2 ))   # keep it even so offsets stay integral
 
-if [[ $HAS_NOTCH -gt 0 ]]; then
+DISPLAY_OFFSETS=""
+for entry in "${ENTRIES[@]}"; do
+  id="${entry%% *}"
+  mbh="${entry##* }"
+  DISPLAY_OFFSETS="$DISPLAY_OFFSETS $id:$(( mbh - BAR_HEIGHT / 2 ))"
+done
+DEFAULT_OFFSET=$(( MAIN_MBH - BAR_HEIGHT / 2 ))
 
-BAR_HEIGHT=50
-ISLAND_BG_HEIGHT=40
-CORNER_RADIUS=20
-ICON_SIZE=17
-LABEL_SIZE=16
-
-if [ "$CHECK_TOP_OCCUPIED" = "true" ]; then
-ISLAND_Y_OFFSET=-52
-else
-ISLAND_Y_OFFSET=-1
-fi
-
-else
-
-if [[ "$MODEL_NAME" == *"Air"* ]]; then
-BAR_HEIGHT=38
-ISLAND_BG_HEIGHT=32
-CORNER_RADIUS=16
-ISLAND_Y_OFFSET=-1
-else
-BAR_HEIGHT=42
-ISLAND_BG_HEIGHT=35
-CORNER_RADIUS=17
-ISLAND_Y_OFFSET=-2
-fi
-
-if [ "$CHECK_TOP_OCCUPIED" = "true" ]; then
-ISLAND_Y_OFFSET=-42
-fi
-
-fi
-
-# Allow per-user pill height override
-if [ -n "${USER_ISLAND_BG_HEIGHT:-}" ]; then
-  ISLAND_BG_HEIGHT=$USER_ISLAND_BG_HEIGHT
-  CORNER_RADIUS=$((ISLAND_BG_HEIGHT / 2))
-fi
-
-# Prevent pill clipping (ensure bar height >= pill height + margin)
-BAR_HEIGHT=$((ISLAND_BG_HEIGHT + 12))
-if [ -n "${USER_BAR_HEIGHT:-}" ]; then
-  BAR_HEIGHT=$USER_BAR_HEIGHT
-elif [ -n "${USER_BAR_EXTRA:-}" ]; then
-  BAR_HEIGHT=$((BAR_HEIGHT + USER_BAR_EXTRA))
-fi
-
-ICON_Y_FINAL=$ICON_Y_CALIBRATION
-LABEL_Y_FINAL=$LABEL_Y_CALIBRATION
-
-# M1 Air fine-tune: move down by +6px total
-if [[ "$MODEL_NAME" == "MacBookAir10,1" ]]; then
-  ISLAND_Y_OFFSET=$((ISLAND_Y_OFFSET + 6))
-  ICON_Y_FINAL=$((ICON_Y_FINAL + 6))
-  LABEL_Y_FINAL=$((LABEL_Y_FINAL + 6))
-fi
-
-# Optional per-user offset tuning
-if [ -n "${USER_ISLAND_Y_OFFSET_EXTRA:-}" ]; then
-  ISLAND_Y_OFFSET=$((ISLAND_Y_OFFSET + USER_ISLAND_Y_OFFSET_EXTRA))
-  ICON_Y_FINAL=$((ICON_Y_FINAL + USER_ISLAND_Y_OFFSET_EXTRA))
-  LABEL_Y_FINAL=$((LABEL_Y_FINAL + USER_ISLAND_Y_OFFSET_EXTRA))
-fi
-
+# Share the geometry with plugins/island.sh.
+{
+  echo "BAR_HEIGHT=$BAR_HEIGHT"
+  echo "ISLAND_BG_HEIGHT=$ISLAND_BG_HEIGHT"
+  echo "CORNER_RADIUS=$CORNER_RADIUS"
+  echo "DEFAULT_OFFSET=$DEFAULT_OFFSET"
+  echo "DISPLAY_OFFSETS=\"${DISPLAY_OFFSETS# }\""
+} > /tmp/myisland_geometry.env
 
 sketchybar --remove '/.*/'
 
 sketchybar --add event notification_occurrence
 sketchybar --add event island_update
 
-
 sketchybar --bar \
-height=$BAR_HEIGHT \
-position=top \
-color=0x00000000 \
-shadow=off \
-border_width=0 \
-topmost=on \
-sticky=on \
-show_in_fullscreen=on \
-drawing=on \
-ignore_mouse=on
+  height=$BAR_HEIGHT \
+  position=top \
+  color=0x00000000 \
+  shadow=off \
+  border_width=0 \
+  topmost=on \
+  sticky=on \
+  show_in_fullscreen=on \
+  drawing=on
 
-
-GLASS_ON=off
-[ -f /tmp/sketchybar_glass_on ] && GLASS_ON=on
-GLASS_WIDTH=${USER_GLASS_WIDTH:-180}
-
-sketchybar --add item glass center
-
-sketchybar --set glass \
-drawing=$GLASS_ON \
-z_index=998 \
-ignore_mouse=on \
-width=$GLASS_WIDTH \
-background.color=0x40ffffff \
-background.corner_radius=$CORNER_RADIUS \
-background.height=$ISLAND_BG_HEIGHT \
-background.border_width=0 \
-background.shadow=on \
-background.y_offset=$ISLAND_Y_OFFSET
-
+# --- The pill ---
 sketchybar --add item island center
-sketchybar --add item island_drop_watch right
 
 sketchybar --set island \
-update_freq=2 \
-drawing=on \
-ignore_mouse=off \
-z_index=999 \
-script="$HOME/.config/sketchybar/plugins/island.sh" \
-icon="💻" \
-icon.font="Apple Color Emoji:Regular:$ICON_SIZE" \
-icon.color=0xcd818cf8 \
-icon.padding_left=15 \
-icon.y_offset=$ICON_Y_FINAL \
-label="Loading..." \
-label.font="PingFang SC:Semibold:$LABEL_SIZE" \
-label.color=0xcd818cf8 \
-label.padding_right=18 \
-label.y_offset=$LABEL_Y_FINAL \
-background.color=0xff000000 \
-background.height=$ISLAND_BG_HEIGHT \
-background.corner_radius=$CORNER_RADIUS \
-background.border_width=2 \
-background.border_color=0xcd818cf8 \
-background.drawing=on \
-background.y_offset=$ISLAND_Y_OFFSET \
-width=dynamic \
-click_script=""
-
-sketchybar --set island_drop_watch \
-update_freq=1 \
-drawing=off \
-  script="$HOME/.config/sketchybar/plugins/drop_watch.sh"
+  update_freq=2 \
+  drawing=on \
+  script="$HOME/.config/sketchybar/plugins/island.sh" \
+  icon="💻" \
+  icon.font="Apple Color Emoji:Regular:$ICON_SIZE" \
+  icon.color=0xffffffff \
+  icon.padding_left=14 \
+  icon.padding_right=0 \
+  icon.y_offset=$((DEFAULT_OFFSET + ICON_Y_FINAL)) \
+  label="Loading..." \
+  label.font="PingFang SC:Medium:$LABEL_SIZE" \
+  label.color=0xffffffff \
+  label.padding_left=7 \
+  label.padding_right=16 \
+  label.y_offset=$((DEFAULT_OFFSET + LABEL_Y_FINAL)) \
+  background.color=0x${GLASS_ALPHA_HEX}1e1e20 \
+  background.height=$ISLAND_BG_HEIGHT \
+  background.corner_radius=$CORNER_RADIUS \
+  background.border_width=1 \
+  background.border_color=0x40ffffff \
+  background.y_offset=$DEFAULT_OFFSET \
+  width=dynamic \
+  click_script=""
 
 # --- Menu bar icon with a Quit option (right edge, below the system menu bar) ---
 if [[ "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' ",()' | awk 'NF{print $1; exit}')" == zh* ]]; then
@@ -184,13 +131,13 @@ sketchybar --set island_menu \
   popup.background.border_width=1 \
   popup.background.border_color=0x33ffffff \
   icon="" \
-  icon.font="Helvetica:Regular:13" \
-  icon.color=0xcd818cf8 \
-  icon.padding_left=8 \
-  icon.padding_right=10 \
-  icon.highlight_color=0xffffffff \
+  icon.background.image="$HOME/.config/sketchybar/assets/myisland-icon.png" \
+  icon.background.image.scale=0.14 \
+  icon.background.drawing=on \
+  icon.padding_left=5 \
+  icon.padding_right=5 \
+  y_offset=$(( MAIN_MBH + 9 - BAR_HEIGHT / 2 )) \
   label.drawing=off \
-  y_offset=12 \
   click_script="sketchybar --set island_menu popup.drawing=toggle"
 
 sketchybar --add item island_quit popup.island_menu

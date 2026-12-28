@@ -1,23 +1,19 @@
 # User overrides for MyIsland
-# BAR height
-# USER_BAR_HEIGHT=46
-# USER_BAR_EXTRA=4
+# Pill height (background height). The bar height and the pill position are
+# measured automatically from each display's menu bar; no need to set them.
+# USER_ISLAND_BG_HEIGHT=34
 
-# Pill height (background height)
-# USER_ISLAND_BG_HEIGHT=36
-
-# Extra Y offset (applies to background + icon + label)
+# Nudge the pill text up/down by a few points (applies to icon + label)
 # USER_ISLAND_Y_OFFSET_EXTRA=0
+
+# Liquid Glass look
+# USER_GLASS_ALPHA=60          # pill opacity, 0-100
+# USER_BLUR_RADIUS=20          # background blur radius
+# USER_ACCENT_SATURATION=60    # accent colour saturation, 0-100
 
 # Force UI language for the Island (optional)
 # USER_LANG=en
 # USER_LANG=zh
-
-# Glass layer width (optional)
-# USER_GLASS_WIDTH=180
-
-# Drop box folder (optional)
-# USER_DROP_DIR="$HOME/Downloads/MyIslandDrop"
 
 # Hotness / Context (optional)
 # HOTNESS_ENABLED=off

@@ -2,6 +2,7 @@
 # 增加路径定义，防止 osascript 找不到环境
 SCRIPT_PATH=$(realpath "$0")
 export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export LC_ALL=en_US.UTF-8
 
 # User overrides
 USER_CONFIG="$HOME/.config/sketchybar/userconfig.sh"
@@ -53,11 +54,51 @@ while IFS='=' read -r k v; do
     esac
 done < <(load_config_json)
 
+load_app_rules() {
+    [ -f "$CONFIG_FILE" ] || return 0
+    python3 - <<'PY'
+import json, os
+try:
+    data = json.load(open(os.path.expanduser("~/.config/sketchybar/config.json")))
+except Exception:
+    raise SystemExit(0)
+for bid, rule in (data.get("APPS") or {}).items():
+    if not isinstance(rule, dict):
+        continue
+    parts = [str(rule.get(k, "") or "").replace("|", "·").replace("\n", " ") for k in ("icon", "color", "script")]
+    print(bid.replace("|", "·") + "|" + "|".join(parts))
+PY
+}
+
+run_app_script() {
+    # An app script must answer quickly; it is killed after 2 seconds.
+    perl -e 'alarm 2; exec @ARGV' /bin/bash -c "$1" 2>/dev/null | tr '\n' ' ' | head -n 1
+}
+
 # Re-apply user overrides to ensure precedence
 if [ -f "$USER_CONFIG" ]; then
     # shellcheck disable=SC1090
     source "$USER_CONFIG"
 fi
+
+# --- Liquid Glass tunables (override in userconfig.sh) ---
+GLASS_ALPHA=${USER_GLASS_ALPHA:-60}        # pill opacity, 0-100
+BLUR_RADIUS=${USER_BLUR_RADIUS:-20}        # background blur radius
+ACCENT_SAT=${USER_ACCENT_SATURATION:-60}   # accent saturation, 0-100
+GLASS_ALPHA_HEX=$(printf "%02x" $(( GLASS_ALPHA * 255 / 100 )))
+
+# --- Geometry written by sketchybarrc: the pill centre line sits on the menu bar bottom edge ---
+# BAR_HEIGHT, DEFAULT_OFFSET (points) and DISPLAY_OFFSETS ("<display id>:<offset> ...").
+GEOMETRY_FILE="/tmp/myisland_geometry.env"
+BAR_HEIGHT=48
+DEFAULT_OFFSET=0
+DISPLAY_OFFSETS=""
+# shellcheck disable=SC1091
+[ -f "$GEOMETRY_FILE" ] && source "$GEOMETRY_FILE"
+
+# --- Per-app rules from config.json: "APPS": {"<bundle id>": {"icon","color","script"}} ---
+# Each rule is "bundle|icon|color|script"; the `script` stdout becomes the pill label for that app.
+APP_RULES=$(load_app_rules)
 
 # --- 0. 环境与变量初始化 ---
 MODEL_NAME=$(sysctl -n hw.model)
@@ -106,30 +147,12 @@ STR_INIT_TITLE=$(loc "Island" "药丸")
 STR_INIT_SUB=$(loc "Permissions & Matrix Checked" "权限与矩阵检查完成")
 STR_NOW_PLAYING=$(loc "Now Playing" "正在播放")
 STR_LAUNCHPAD=$(loc "All Apps" "全部应用")
-STR_NOTIFICATION_CENTER=$(loc "Notification Center" "通知中心")
 STR_VOLUME=$(loc "Volume" "音量")
 STR_BRIGHTNESS=$(loc "Brightness" "亮度")
 STR_MUTED=$(loc "Muted" "已静音")
 STR_UNMUTED=$(loc "Unmuted" "已取消静音")
 STR_BRIGHTNESS_UP=$(loc "Brightness +" "亮度 +")
 STR_BRIGHTNESS_DOWN=$(loc "Brightness -" "亮度 -")
-STR_FLUX=$(loc "Flux" "夜间护眼")
-STR_FLUX_TOGGLE=$(loc "Toggle Flux" "切换护眼")
-STR_FLUX_SUN=$(loc "Sunset to Sunrise" "日落到日出")
-STR_FLUX_CUSTOM=$(loc "Custom Schedule" "自定义时间")
-STR_FLUX_TEMP=$(loc "Color Temperature" "色温")
-STR_FLUX_MOVIE=$(loc "Movie Mode" "电影模式")
-STR_FLUX_WARM=$(loc "Warm Preset" "暖色预设")
-STR_FLUX_NEUTRAL=$(loc "Neutral Preset" "中性预设")
-STR_FLUX_COOL=$(loc "Cool Preset" "冷色预设")
-STR_TRAY=$(loc "Notch Tray" "刘海托盘")
-STR_CLIPBOARD=$(loc "Clipboard" "剪贴板")
-STR_DOWNLOADS=$(loc "Downloads" "下载")
-STR_DESKTOP=$(loc "Desktop" "桌面")
-STR_AIRDROP=$(loc "AirDrop" "隔空投送")
-STR_DROPBOX=$(loc "Drop Box" "投递箱")
-STR_DROP_TARGET=$(loc "Drop Target" "投递目标")
-STR_HOTNESS_TRAY=$(loc "Hotness Tray" "热度托盘")
 STR_HOTNESS_TOGGLE=$(loc "Hotness Toggle" "热度开关")
 STR_HOTNESS_REFRESH=$(loc "Hotness Refresh" "热度刷新")
 STR_CONTEXT_CARDS=$(loc "Context Cards" "上下文卡片")
@@ -155,7 +178,6 @@ CONTROL_CACHE="/tmp/sketchybar_island_ctrl"
 VOLUME_CACHE="/tmp/sketchybar_island_volume"
 BRIGHTNESS_CACHE="/tmp/sketchybar_island_brightness"
 STATE_CACHE="/tmp/sketchybar_island_state_v2"
-GLASS_FLAG="/tmp/sketchybar_glass_on"
 
 set_control_cache() {
     local msg icon
@@ -191,6 +213,7 @@ state_priority() {
     case "$1" in
         CTRL) echo 100 ;;
         NOTIF) echo 80 ;;
+        ACTIVITY) echo 75 ;;
         PLAY) echo 70 ;;
         FOCUS) echo 50 ;;
         IDLE) echo 10 ;;
@@ -305,38 +328,6 @@ now_ms() {
     perl -MTime::HiRes=time -e 'printf "%d", time()*1000'
 }
 
-# Ask for text input. Text is passed as argv so quotes/backslashes cannot break AppleScript.
-prompt_user() {
-    local prompt_title="$1"
-    osascript - "$prompt_title" 2>/dev/null <<'APPLESCRIPT'
-on run argv
-    set promptTitle to item 1 of argv
-    set reply to display dialog promptTitle default answer ""
-    return text returned of reply
-end run
-APPLESCRIPT
-}
-
-open_app_quick_switch() {
-    local app_name
-    app_name=$(prompt_user "Quick Switch App Name")
-    [ -z "$app_name" ] && return
-    open -a "$app_name" >/dev/null 2>&1
-    set_control_cache "$app_name" "🚀"
-}
-
-show_audio_panel() {
-    local vol muted
-    vol=$(osascript -e 'output volume of (get volume settings)' 2>/dev/null)
-    muted=$(osascript -e 'output muted of (get volume settings)' 2>/dev/null)
-    vol=${vol:-0}
-    if [ "$muted" = "true" ]; then
-        set_control_cache "$STR_VOLUME ${vol}% ($STR_MUTED)" "🔇"
-    else
-        set_control_cache "$STR_VOLUME ${vol}%" "🔊"
-    fi
-}
-
 toggle_mute() {
     local muted
     muted=$(osascript -e 'output muted of (get volume settings)' 2>/dev/null)
@@ -347,125 +338,6 @@ toggle_mute() {
         osascript -e 'set volume with output muted' >/dev/null 2>&1
         set_control_cache "$STR_VOLUME $STR_MUTED" "🔇"
     fi
-}
-
-require_nightlight() {
-    if ! command -v nightlight >/dev/null 2>&1; then
-        set_control_cache "Night Shift CLI missing" "⚠️"
-        open "https://github.com/smileyborg/nightlight" >/dev/null 2>&1
-        return 1
-    fi
-    return 0
-}
-
-nightshift_toggle() {
-    require_nightlight || return
-    nightlight toggle >/dev/null 2>&1
-    set_control_cache "$STR_FLUX" "🌙"
-}
-
-nightshift_temp() {
-    require_nightlight || return
-    local value
-    value=$(prompt_user "$STR_FLUX_TEMP (0-100)")
-    [ -z "$value" ] && return
-    nightlight temperature "$value" >/dev/null 2>&1
-    set_control_cache "$STR_FLUX_TEMP $value" "🌙"
-}
-
-nightshift_schedule_sun() {
-    require_nightlight || return
-    nightlight schedule sun >/dev/null 2>&1
-    set_control_cache "$STR_FLUX_SUN" "🌙"
-}
-
-nightshift_schedule_custom() {
-    require_nightlight || return
-    local start end
-    start=$(prompt_user "$STR_FLUX_CUSTOM (start, 24h like 21:00)")
-    [ -z "$start" ] && return
-    end=$(prompt_user "$STR_FLUX_CUSTOM (end, 24h like 07:00)")
-    [ -z "$end" ] && return
-    nightlight schedule "$start" "$end" >/dev/null 2>&1
-    set_control_cache "$STR_FLUX_CUSTOM $start-$end" "🌙"
-}
-
-nightshift_preset() {
-    require_nightlight || return
-    local value="$1"
-    nightlight temperature "$value" >/dev/null 2>&1
-    set_control_cache "$STR_FLUX_TEMP $value" "🌙"
-}
-
-movie_mode_toggle() {
-    # simple toggle: disable Night Shift temporarily
-    require_nightlight || return
-    local flag="/tmp/sketchybar_flux_movie"
-    if [ -f "$flag" ]; then
-        rm -f "$flag"
-        nightlight on >/dev/null 2>&1
-        set_control_cache "$STR_FLUX_MOVIE Off" "🎬"
-    else
-        touch "$flag"
-        nightlight off >/dev/null 2>&1
-        set_control_cache "$STR_FLUX_MOVIE On" "🎬"
-    fi
-}
-
-tray_show_clipboard() {
-    local clip
-    clip=$(pbpaste | head -c 80 | tr '\n' ' ')
-    [ -z "$clip" ] && clip="(empty)"
-    set_control_cache "$STR_CLIPBOARD: $clip" "📋"
-}
-
-tray_open_downloads() {
-    open "$HOME/Downloads" >/dev/null 2>&1
-    set_control_cache "$STR_DOWNLOADS" "⬇️"
-}
-
-tray_open_desktop() {
-    open "$HOME/Desktop" >/dev/null 2>&1
-    set_control_cache "$STR_DESKTOP" "🖥️"
-}
-
-tray_open_airdrop() {
-    open "x-apple.systempreferences:com.apple.AirDrop" >/dev/null 2>&1
-    set_control_cache "$STR_AIRDROP" "📡"
-}
-
-drop_open_folder() {
-    local dir="${USER_DROP_DIR:-$HOME/Downloads/MyIslandDrop}"
-    mkdir -p "$dir"
-    open "$dir" >/dev/null 2>&1
-    set_control_cache "$STR_DROPBOX" "📦"
-}
-
-drop_set_target() {
-    local target="$1"
-    echo "$target" > /tmp/sketchybar_drop_target
-    set_control_cache "$STR_DROP_TARGET: $target" "📦"
-}
-
-config_set() {
-    local key="$1"
-    local val="$2"
-    python3 - <<'PY' "$key" "$val"
-import json, os, sys
-path = os.path.expanduser("~/.config/sketchybar/config.json")
-key = sys.argv[1]
-val = sys.argv[2]
-data = {}
-if os.path.exists(path):
-    try:
-        data = json.load(open(path))
-    except Exception:
-        data = {}
-data[key] = val
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w") as f:
-    json.dump(data, f, ensure_ascii=True, indent=2)
-PY
 }
 
 hotness_show() {
@@ -495,31 +367,9 @@ hotness_refresh() {
     set_control_cache "$STR_HOTNESS_REFRESH" "🔥"
 }
 
-hotness_toggle() {
-    local next
-    if [ "$HOTNESS_ENABLED" = "on" ]; then
-        next="off"
-    else
-        next="on"
-    fi
-    HOTNESS_ENABLED="$next"
-    config_set "HOTNESS_ENABLED" "$next"
-    set_control_cache "$STR_HOTNESS_TOGGLE: $next" "🔥"
-}
-
 context_cards_show() {
     "$HOME/.config/sketchybar/plugins/context_cards.sh"
     set_control_cache "$STR_CONTEXT_CARDS" "🧭"
-}
-
-toggle_glass() {
-    if [ -f "$GLASS_FLAG" ]; then
-        rm -f "$GLASS_FLAG"
-        sketchybar --set glass drawing=off
-    else
-        touch "$GLASS_FLAG"
-        sketchybar --set glass drawing=on
-    fi
 }
 
 handle_double_click() {
@@ -538,6 +388,12 @@ fi
 if [ "$SENDER" = "mouse.clicked" ]; then
     # No popup menu: only a double click (Launchpad) is a click action.
     if [ "$BUTTON" = "right" ] || [ "$BUTTON" = "2" ] || [ "$BUTTON" = "3" ] || [ "$BUTTON" = "secondary" ]; then
+        # Right click: Context Cards; Shift + right click: Hotness.
+        if echo "$MODIFIER" | grep -qi "shift"; then
+            hotness_show
+        else
+            context_cards_show
+        fi
         exit 0
     fi
 
@@ -565,7 +421,9 @@ if [ "$SENDER" = "mouse.clicked" ]; then
 fi
 if [ "$SENDER" = "mouse.scrolled" ]; then
     delta=${SCROLL_DELTA:-0}
-    if echo "$MODIFIER" | grep -qi "shift"; then
+    if echo "$MODIFIER" | grep -qi "cmd"; then
+        toggle_mute
+    elif echo "$MODIFIER" | grep -qi "shift"; then
         if [ "$delta" -gt 0 ]; then
             adjust_brightness "0.05"
         else
@@ -654,22 +512,30 @@ find_nearest_idx() {
     else echo 18; fi
 }
 
-# --- 1. 真·流光追逐引擎 (CACB 苹果流体版：三色独立，C 位主宰) ---
+# Mix a colour toward its own grey level: 100 = original, 0 = grey.
+desat() {
+    local hex="$1"
+    local r=$((16#${hex:0:2})) g=$((16#${hex:2:2})) b=$((16#${hex:4:2}))
+    local grey=$(( (r * 30 + g * 59 + b * 11) / 100 ))
+    printf "%02x%02x%02x" $(( (r * ACCENT_SAT + grey * (100 - ACCENT_SAT)) / 100 )) \
+                           $(( (g * ACCENT_SAT + grey * (100 - ACCENT_SAT)) / 100 )) \
+                           $(( (b * ACCENT_SAT + grey * (100 - ACCENT_SAT)) / 100 ))
+}
+
+# --- 1. 流光引擎：围绕主题色的低饱和窄色域 ---
 generate_stream() {
     local hex=$1
     local center_idx=$(find_nearest_idx "$hex")
     
-    # 1. 关键：将采样步长拉开到 5 和 8，确保 A/B/C 三个索引完全处于色轮的不同象限
-    # 这样能从物理上保证三个色系绝不混淆
-    local i_a=$(( (center_idx - 5 + 24) % 24 )) 
-    local i_c=$(( center_idx % 24 ))             
-    local i_b=$(( (center_idx + 8 + 24) % 24 )) 
-    
-    # 2. 颜色提取：引入微弱的明度差，增强三色独立性
-    # 即使在同一个色环，由于 alpha 的细微波动，视觉上也会形成三层流光
-    local c_a="0x${ALPHA_VAL}${RAINBOW[$i_a]}"
-    local c_c="0x${ALPHA_VAL}${RAINBOW[$i_c]}"
-    local c_b="0x${ALPHA_VAL}${RAINBOW[$i_b]}"
+    # 1. 窄色域：只在主题色附近 -3 / +6 取色，不再跨到色轮另一侧
+    local i_a=$(( (center_idx - 3 + 24) % 24 ))
+    local i_c=$(( center_idx % 24 ))
+    local i_b=$(( (center_idx + 6 + 24) % 24 ))
+
+    # 2. 低饱和：按 ACCENT_SAT 混入等亮度灰，得到更克制的强调色
+    local c_a="0x${ALPHA_VAL}$(desat "${RAINBOW[$i_a]}")"
+    local c_c="0x${ALPHA_VAL}$(desat "${RAINBOW[$i_c]}")"
+    local c_b="0x${ALPHA_VAL}$(desat "${RAINBOW[$i_b]}")"
     
     # 3. 构造 9 点“流体传送带” (CACB 轮转)
     # 通过 1:1 的 C 间隔，强制让 A 和 B 变成掠过的细丝
@@ -678,7 +544,8 @@ generate_stream() {
     
     # 4. 物理位移：通过 date 产生的偏移量，在 9 个点中进行切片采样
     # 这样做颜色是“滚”起来的，而不是“跳”起来的
-    local offset=$(( $(date +%s) % 5 ))
+    # 每 2 秒前进一格，流光速度放慢一半
+    local offset=$(( ( $(date +%s) / 2 ) % 5 ))
     
     case $offset in
         # 每一帧都保证 C 占据 3 个槽位（首、中、尾），AB 各占 1 个，实现 C 位最高频
@@ -696,8 +563,13 @@ get_app_color() {
     local bundle_id="$2"
     local base_color="818cf8" 
 
+    if [ -n "${APP_RULES:-}" ] && printf '%s\n' "$APP_RULES" | grep -Fq -- "$bundle_id|"; then
+        rule=$(printf '%s\n' "$APP_RULES" | grep -F -- "$bundle_id|" | head -n 1)
+        color=$(printf '%s' "$rule" | cut -d'|' -f3)
+        if [ -n "$color" ]; then generate_stream "$color"; else echo "$RAINBOW_BREATH_COLOR"; fi
+        return
+    fi
     if [[ "$bundle_id" == com.apple.* ]]; then
-        # 系统应用直接返回全局彩虹流
         echo "$RAINBOW_BREATH_COLOR"
         return
     else
@@ -755,6 +627,20 @@ get_info() {
             echo "$ctrl"
         fi
         return
+    fi
+    # 0.4 App activity pushed through plugins/activity.sh (the public "what the pill shows" interface).
+    ACT_FILE="/tmp/myisland_activity"
+    if [ -f "$ACT_FILE" ]; then
+        local a_exp a_app a_color a_title a_icon
+        IFS=$'\t' read -r a_exp a_app a_color a_title a_icon < "$ACT_FILE"
+        a_exp=${a_exp:-0}
+        if [ "$(date +%s)" -lt "$a_exp" ] && [ -n "$a_title$a_icon" ]; then
+            if should_switch_state "ACTIVITY"; then
+                echo "ACTIVITY|$(generate_stream "${a_color:-818cf8}")|$a_title|$a_icon"
+            fi
+            return
+        fi
+        rm -f "$ACT_FILE"
     fi
     # 0.5 全局播放检测（不依赖前台）；先用 pgrep 过滤，避免每次 tick 都发 osascript
     local play_state title artist
@@ -908,6 +794,18 @@ get_info() {
     # 3d. 系统/普通 App 智能 Emoji 映射 (超全增强版)
     if [ -n "$FRONT" ]; then
         local app_emoji="📱" # 默认 fallback
+        local focus_title="$FRONT" focus_color=""
+        if [ -n "${APP_RULES:-}" ] && printf '%s\n' "$APP_RULES" | grep -Fq -- "$BUNDLE|"; then
+            local rule script out
+            rule=$(printf '%s\n' "$APP_RULES" | grep -F -- "$BUNDLE|" | head -n 1)
+            [ -n "$(printf '%s' "$rule" | cut -d'|' -f2)" ] && app_emoji=$(printf '%s' "$rule" | cut -d'|' -f2)
+            focus_color=$(printf '%s' "$rule" | cut -d'|' -f3)
+            script=$(printf '%s' "$rule" | cut -d'|' -f4)
+            if [ -n "$script" ]; then
+                out=$(run_app_script "$script")
+                [ -n "$out" ] && focus_title="$out"
+            fi
+        fi
         case "$BUNDLE" in
             # --- 系统工具 ---
             "com.apple.finder")           app_emoji="📂" ;;
@@ -972,7 +870,12 @@ get_info() {
         esac
 
         if should_switch_state "FOCUS"; then
-            echo "FOCUS|$(get_app_color "$FRONT" "$BUNDLE")|$FRONT|$app_emoji"; return
+            if [ -n "$focus_color" ]; then
+                echo "FOCUS|$(generate_stream "$focus_color")|$(sanitize "$focus_title")|$app_emoji"
+            else
+                echo "FOCUS|$(get_app_color "$FRONT" "$BUNDLE")|$(sanitize "$focus_title")|$app_emoji"
+            fi
+            return
         fi
     fi
 
@@ -985,7 +888,7 @@ get_info() {
 
 # --- 4. 交互处理 (已在上方统一处理) ---
 
-# --- 5. 最终渲染 (全量属性强制推送版 - 暴力置顶修正) ---
+# --- 5. 渲染：Liquid Glass 材质 + 主题色描边/图标/文字 ---
 STATE_FILE="/tmp/sketchybar_island_state"
 [ ! -f "$STATE_FILE" ] && echo "INIT" > "$STATE_FILE"
 
@@ -995,59 +898,72 @@ DATA=$(get_info)
 [ -z "$DATA" ] && exit 0
 IFS='|' read -r STATUS COLOR TITLE ICON <<< "$DATA"
 
-# 提取主色
+# 主题色 = 流光的第一段（改为不透明，用于图标和文字）
 MAIN_COLOR=$(echo "$COLOR" | cut -d: -f1)
-
-# 计算实时位移（已在矩阵中完成）
+ACCENT="0xff${MAIN_COLOR:4}"
 
 CURRENT_SCRIPT_PATH="$(cd "$(dirname "$0")"; pwd)/$(basename "$0")"
 
-# 统一定义参数数组 
-# 放弃 display=all (防止消失)，改用 topmost=window (强制穿透全屏)
+# 胶囊：半透明深灰 + 背景模糊 + 柔和投影，1px 细描边随主题色流动
 COMMON_ARGS=(
     width=dynamic
     drawing=on
     background.drawing=on
     background.height=$ISLAND_BG_HEIGHT
-    background.border_width=4
     background.corner_radius=$CORNER_RADIUS
-    background.color=0xff000000
-    background.border_color="$COLOR" 
-    background.y_offset=$ISLAND_Y_OFFSET
-    icon.y_offset=$((ISLAND_Y_OFFSET + ICON_Y_FINAL))
-    label.y_offset=$((ISLAND_Y_OFFSET + LABEL_Y_FINAL))
+    background.color=0x${GLASS_ALPHA_HEX}1e1e20
+    background.border_width=1
+    background.border_color="$COLOR"
+    background.shadow.drawing=on
+    background.shadow.color=0x40000000
+    background.shadow.distance=3
+    blur_radius=$BLUR_RADIUS
     icon.drawing=on
-    icon.color="$MAIN_COLOR"
-    icon.padding_left=15
+    icon.color="$ACCENT"
     icon.width=dynamic
     label.width=dynamic
     label.drawing=on
-    label.color="$MAIN_COLOR"
-    label.padding_left=8
-    label.padding_right=18
-    click_script="$CURRENT_SCRIPT_PATH CLICK"
+    label.color="$ACCENT"
 )
+
+# 胶囊中线 = 系统菜单栏底边；多显示器各自按自己的菜单栏高度偏移
+apply_offsets() {
+    sketchybar --set island background.y_offset=$DEFAULT_OFFSET \
+        icon.y_offset=$((DEFAULT_OFFSET + ICON_Y_FINAL)) \
+        label.y_offset=$((DEFAULT_OFFSET + LABEL_Y_FINAL))
+    local pair off
+    for pair in $DISPLAY_OFFSETS; do
+        off=${pair##*:}
+        sketchybar --set island display="${pair%%:*}" background.y_offset=$off \
+            icon.y_offset=$((off + ICON_Y_FINAL)) label.y_offset=$((off + LABEL_Y_FINAL))
+    done
+}
 
 NEW_STATE="$STATUS"
 
-if [[ $STATUS == "PLAY" || $STATUS == "GEMINI" || $STATUS == "WEB" || $STATUS == "FOCUS" || $STATUS == "NOTIF" || $STATUS == "CTRL" ]]; then
-    CLEAN_TITLE=$(echo "$TITLE" | cut -c1-28)
-    
-    # 1. 先瞬间设定位置、高度等静态属性（不带动画，杜绝抖动）
-    sketchybar --set island "${COMMON_ARGS[@]}" icon="$ICON" label="$CLEAN_TITLE"
-    
-    # 2. 仅对边框颜色执行动画（实现 A+B=C 的平滑流转）
+if [[ $STATUS == "PLAY" || $STATUS == "GEMINI" || $STATUS == "WEB" || $STATUS == "FOCUS" || $STATUS == "NOTIF" || $STATUS == "CTRL" || $STATUS == "ACTIVITY" ]]; then
+    # 标题按字符截断（强制 UTF-8，避免 C locale 下截坏多字节字符）
+    CLEAN_TITLE=$(printf '%s' "$TITLE" | cut -c1-28)
+
+    sketchybar --set island "${COMMON_ARGS[@]}" icon="$ICON" label="$CLEAN_TITLE" \
+        icon.padding_left=14 label.padding_left=7 label.padding_right=16
+    apply_offsets
+
+    # 状态切换时让胶囊横向展开/收回，其余时间只让描边颜色平滑过渡
+    if [ "$LAST_STATE" != "$NEW_STATE" ]; then
+        sketchybar --animate sin 16 --set island width=dynamic
+    fi
     sketchybar --animate sin 20 --set island background.border_color="$COLOR"
 else
-    # IDLE 状态同理
-    sketchybar --set island "${COMMON_ARGS[@]}" icon="" label="" \
-               icon.padding_left=20 icon.padding_right=20
-               
+    # IDLE：收成只显示  图标的小胶囊
+    sketchybar --set island "${COMMON_ARGS[@]}" icon="" label="" \
+        icon.color=0xffffffff icon.padding_left=18 icon.padding_right=18
+    apply_offsets
+    if [ "$LAST_STATE" != "$NEW_STATE" ]; then
+        sketchybar --animate sin 16 --set island width=dynamic
+    fi
     sketchybar --animate sin 30 --set island background.border_color="$RAINBOW_BREATH_COLOR"
 fi
 
 # 更新状态缓存
 echo "$NEW_STATE" > "$STATE_FILE"
-
-# 强制同步绘图
-sketchybar --set island drawing=on

@@ -5,5 +5,9 @@
   "HOTNESS_GEO": "US",
   "HOTNESS_LIMIT": "5",
   "CONTEXT_CARDS": "app,media,focus,system",
-  "UI_LANGUAGE": "auto"
+  "UI_LANGUAGE": "auto",
+  "APPS": {
+    "com.apple.MobileSMS": { "icon": "💬", "color": "34c759" },
+    "com.spotify.client": { "icon": "🎵", "color": "1db954", "script": "osascript -e 'tell application \"Spotify\" to name of current track' 2>/dev/null" }
+  }
 }

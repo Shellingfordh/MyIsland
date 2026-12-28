@@ -2,7 +2,7 @@
 # Install MyIsland into ~/.config/sketchybar and (optionally) start the notifier LaunchAgent.
 set -euo pipefail
 
-export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 DST="${MYISLAND_DIR:-$HOME/.config/sketchybar}"
@@ -34,8 +34,9 @@ if [ -e "$DST" ]; then
   fi
 fi
 
-mkdir -p "$DST/plugins"
+mkdir -p "$DST/plugins" "$DST/assets"
 cp "$SRC/sketchybarrc" "$DST/sketchybarrc"
+cp "$SRC"/assets/myisland-icon.png "$DST/assets/" 2>/dev/null || true
 cp "$SRC"/plugins/*.sh "$DST/plugins/"
 chmod +x "$DST/sketchybarrc" "$DST"/plugins/*.sh
 
@@ -91,7 +92,36 @@ if command -v sketchybar >/dev/null 2>&1; then
     echo "==> Starting sketchybar (brew services)"
     brew services start sketchybar || true
   else
-    echo "==> sketchybar is installed but not running. Start it with: brew services start sketchybar"
+    # No Homebrew on this machine: run sketchybar through a LaunchAgent instead,
+    # so it survives the shell that started it and comes back after login.
+    BAR_LABEL="com.myisland.sketchybar"
+    BAR_PLIST="$HOME/Library/LaunchAgents/$BAR_LABEL.plist"
+    BAR_BIN="$(command -v sketchybar)"
+    echo "==> Starting sketchybar via LaunchAgent ($BAR_LABEL)"
+    cat > "$BAR_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$BAR_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$BAR_BIN</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/tmp/myisland-sketchybar.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/myisland-sketchybar.log</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$UID/$BAR_LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$UID" "$BAR_PLIST"
   fi
 else
   echo "==> sketchybar not found. Install it with: brew install sketchybar"
