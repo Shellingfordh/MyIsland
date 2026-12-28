@@ -926,17 +926,13 @@ COMMON_ARGS=(
     label.color="$ACCENT"
 )
 
-# 胶囊中线 = 系统菜单栏底边；多显示器各自按自己的菜单栏高度偏移
+# 胶囊中线 = 系统菜单栏底边。
+# 注意：不要对 item 用 `display=<CGDirectDisplayID>`，那会把窗口扔到屏幕外
+# （bounding rect 变成 -9999,-9999），多显示器偏移只能走 y_offset，不按屏分别设置。
 apply_offsets() {
     sketchybar --set island background.y_offset=$DEFAULT_OFFSET \
         icon.y_offset=$((DEFAULT_OFFSET + ICON_Y_FINAL)) \
         label.y_offset=$((DEFAULT_OFFSET + LABEL_Y_FINAL))
-    local pair off
-    for pair in $DISPLAY_OFFSETS; do
-        off=${pair##*:}
-        sketchybar --set island display="${pair%%:*}" background.y_offset=$off \
-            icon.y_offset=$((off + ICON_Y_FINAL)) label.y_offset=$((off + LABEL_Y_FINAL))
-    done
 }
 
 NEW_STATE="$STATUS"
