@@ -86,6 +86,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
 @property(nonatomic, assign) BOOL playbackPlaying;
+@property(nonatomic, assign) NSTimeInterval lastManualToggleAt;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -449,7 +450,13 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
-  [self sendMediaCommand:2];   // 图标由真实输出状态驱动，不做乐观翻转
+  // 立即翻转：Chrome 暂停后音频流不一定马上关闭，等回调改图标会显得毫无反应。
+  self.playbackPlaying = !self.playbackPlaying;
+  self.lastManualToggleAt = [NSDate timeIntervalSinceReferenceDate];
+  [self updatePlayButton];
+  [self layoutPill];
+  MILog(@"[MyIsland] manual play/pause -> playing=%d", self.playbackPlaying);
+  [self sendMediaCommand:2];
 }
 
 #pragma mark - Audio output detection (CoreAudio, event driven)
@@ -542,10 +549,13 @@ static void MIPostMediaKey(int key, BOOL down) {
   self.audioActive = active;
   if (chosen) self.audioPID = chosen;
   else if (!active) self.audioPID = 0;
+  // 手动点击后 2 秒内不用音频状态覆盖图标，之后仍以真实输出为准。
   BOOL playing = (chosen != 0);
-  if (playing != self.playbackPlaying) {
+  if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 2.0 &&
+      playing != self.playbackPlaying) {
     self.playbackPlaying = playing;
     [self updatePlayButton];
+    [self layoutPill];
   }
 
   [self.audioGraceTimer invalidate];
