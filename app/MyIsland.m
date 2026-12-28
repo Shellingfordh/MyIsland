@@ -452,13 +452,18 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
+  // 先翻转图标，保证点击一定有反馈；随后若能从 AX 读到真实标签再校正。
+  self.playbackPlaying = !self.playbackPlaying;
+  [self updatePlayButton];
+  [self layoutPill];
+  MILog(@"[MyIsland] manual play/pause -> playing=%d", self.playbackPlaying);
+
   if (self.playerToggle && AXUIElementPerformAction(self.playerToggle, kAXPressAction) == kAXErrorSuccess) {
     MILog(@"[MyIsland] pressed AX player button");
   } else {
     [self sendMediaCommand:2];
   }
-  // 状态以按钮标签为准，稍后回读一次。
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), ^{ [self refreshPlayerState]; });
 }
 
@@ -625,21 +630,27 @@ static BOOL MIIsPlayLabel(NSString *s) {
   if (!app) return NULL;
   AXUIElementRef root = AXUIElementCreateApplication(app.processIdentifier);
   if (!root) return NULL;
+  // Chromium 默认不构建完整的 AX 树，需要显式请求；这个私有属性是通行做法。
+  AXUIElementSetAttributeValue(root, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
   NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)root];
   int visited = 0;
   AXUIElementRef found = NULL;
-  while (queue.count && visited < 1200 && !found) {
+  while (queue.count && visited < 6000 && !found) {
     AXUIElementRef el = (__bridge AXUIElementRef)queue.firstObject;
     [queue removeObjectAtIndex:0];
     visited++;
     NSString *label = [self labelOf:el];
     if (MIIsPauseLabel(label) || MIIsPlayLabel(label)) {
       CFTypeRef role = NULL;
+      BOOL actionable = YES;
       if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
-        BOOL isButton = [(__bridge NSString *)role isEqualToString:(__bridge NSString *)kAXButtonRole];
+        NSString *r = (__bridge NSString *)role;
+        // YouTube 的播放键可能落在 button / toggle / checkbox / 匿名容器上。
+        actionable = [r containsString:@"Button"] || [r containsString:@"CheckBox"] ||
+                     [r containsString:@"Group"] || [r containsString:@"Unknown"];
         CFRelease(role);
-        if (isButton) { found = (AXUIElementRef)CFRetain(el); break; }
       }
+      if (actionable) { found = (AXUIElementRef)CFRetain(el); break; }
     }
     CFTypeRef kids = NULL;
     if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
