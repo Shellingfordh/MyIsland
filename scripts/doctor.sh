@@ -38,6 +38,18 @@ else
   fail "sketchybar not installed (brew install sketchybar)"
 fi
 
+echo "== Menu bar icon =="
+if [ -x "$HOME/.local/bin/myisland-menubar" ]; then
+  ok "myisland-menubar built"
+  if pgrep -x myisland-menubar >/dev/null 2>&1; then
+    ok "menu bar icon is running (real NSStatusItem, no overlay)"
+  else
+    fail "menu bar icon is not running (run scripts/install.sh)"
+  fi
+else
+  warn "myisland-menubar not built (run scripts/install.sh)"
+fi
+
 echo "== Config =="
 if [ -f "$DST/sketchybarrc" ]; then
   ok "$DST/sketchybarrc exists"

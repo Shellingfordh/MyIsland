@@ -12,7 +12,8 @@ MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `isl
 - 热度数据：`plugins/hotness.sh`
 - 上下文卡片：`plugins/context_cards.sh`
 - Drop Box 轮询：`plugins/drop_watch.sh`
-- 退出：菜单栏右侧 `island_menu`（ 图标）弹出 `island_quit`，点击后运行 `plugins/quit.sh`：卸载并禁用 notifier LaunchAgent，再通过 `brew services stop sketchybar` 停掉 SketchyBar（否则 KeepAlive 会立刻重启）。重新运行 `scripts/install.sh` 会重新启用两者。
+- 退出：系统菜单栏中的 MyIsland 图标是原生 `NSStatusItem`（源码 `menubar/MyIslandMenu.m`，`menubar/build.sh` 编译到 `~/.local/bin/myisland-menubar`，由 LaunchAgent `com.myisland.menubar` 拉起）。选择「退出 MyIsland」后运行 `plugins/quit.sh`：卸载并禁用 notifier 与 menubar LaunchAgent，再停掉 SketchyBar（brew 管理时走 `brew services stop sketchybar`，否则 KeepAlive 会立刻重启）。重新运行 `scripts/install.sh` 会重新启用两者。
+- 早期版本曾用 sketchybar 的 `island_menu` / `island_quit` 覆盖层图标，已移除：覆盖层压在系统菜单栏上会挡住真实状态图标的点击。
 - 安装 / 卸载 / 自检 / 静态检查：`scripts/install.sh`、`scripts/uninstall.sh`、`scripts/doctor.sh`、`scripts/check.sh`
 
 ## 目录结构

@@ -83,8 +83,8 @@ macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单
 ## 操作与交互 / Controls
 - **单击 / 右键**：无动作（弹出菜单已移除）。
 - **Single click / right click**: no action (popup menu removed).
-- **退出**：菜单栏右侧的  图标 → 「退出 MyIsland」。会停止 SketchyBar 和通知监听，并且不再自动拉起（重启电脑也不会）；想恢复就重新运行 `./scripts/install.sh`。
-- **Quit**: the  icon at the right of the menu bar → “Quit MyIsland”. Stops SketchyBar and the notifier and keeps them stopped (also after reboot); run `./scripts/install.sh` to bring MyIsland back.
+- **退出**：系统菜单栏里的 MyIsland 图标（与 Wi-Fi、电池同级的原生 `NSStatusItem`）→ 「退出 MyIsland」。会停止 SketchyBar 和通知监听，并且不再自动拉起（重启电脑也不会）；想恢复就重新运行 `./scripts/install.sh`。
+- **Quit**: the MyIsland icon in the system menu bar (a native `NSStatusItem`, same level as Wi-Fi / battery) → “Quit MyIsland”. Stops SketchyBar and the notifier and keeps them stopped (also after reboot); run `./scripts/install.sh` to bring MyIsland back.
 - **双击**：Launchpad。
 - **Double click**: Launchpad.
 - **滚轮**：音量（普通滚动），亮度（Shift + 滚动）。

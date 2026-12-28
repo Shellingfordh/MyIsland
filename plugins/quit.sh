@@ -12,6 +12,9 @@ export PATH="$HOME/.brew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr
   {
     launchctl bootout "gui/$U/com.myisland.notifier" 2>/dev/null
     launchctl disable "gui/$U/com.myisland.notifier" 2>/dev/null
+    launchctl bootout "gui/$U/com.myisland.menubar" 2>/dev/null
+    launchctl disable "gui/$U/com.myisland.menubar" 2>/dev/null
+    launchctl bootout "gui/$U/com.myisland.sketchybar" 2>/dev/null
     if launchctl print "gui/$U/sh.brew.sketchybar" >/dev/null 2>&1; then
       if command -v brew >/dev/null 2>&1; then
         brew services stop sketchybar

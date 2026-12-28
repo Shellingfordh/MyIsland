@@ -114,42 +114,9 @@ sketchybar --set island \
   width=dynamic \
   click_script=""
 
-# --- Menu bar icon with a Quit option (right edge, below the system menu bar) ---
-if [[ "$(defaults read -g AppleLanguages 2>/dev/null | tr -d ' ",()' | awk 'NF{print $1; exit}')" == zh* ]]; then
-  STR_QUIT="退出 MyIsland"
-else
-  STR_QUIT="Quit MyIsland"
-fi
-
-sketchybar --add item island_menu right
-
-sketchybar --set island_menu \
-  popup.horizontal=off \
-  popup.align=right \
-  popup.background.color=0xee1c1c1e \
-  popup.background.corner_radius=10 \
-  popup.background.border_width=1 \
-  popup.background.border_color=0x33ffffff \
-  icon="" \
-  icon.background.image="$HOME/.config/sketchybar/assets/myisland-icon.png" \
-  icon.background.image.scale=0.14 \
-  icon.background.drawing=on \
-  icon.padding_left=5 \
-  icon.padding_right=5 \
-  y_offset=$(( MAIN_MBH + 9 - BAR_HEIGHT / 2 )) \
-  label.drawing=off \
-  click_script="sketchybar --set island_menu popup.drawing=toggle"
-
-sketchybar --add item island_quit popup.island_menu
-
-sketchybar --set island_quit \
-  label="$STR_QUIT" \
-  label.font="PingFang SC:Regular:13" \
-  label.color=0xffffffff \
-  label.highlight_color=0xffffffff \
-  padding_left=12 \
-  padding_right=12 \
-  click_script="$HOME/.config/sketchybar/plugins/quit.sh"
+# The Quit entry lives in the real system menu bar (NSStatusItem), built from
+# menubar/MyIslandMenu.m. No sketchybar overlay icon here: an overlay sits on top
+# of the menu bar and blocks clicks on the system status items.
 
 sketchybar --subscribe island \
 front_app_switched \

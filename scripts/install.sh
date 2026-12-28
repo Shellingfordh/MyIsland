@@ -128,4 +128,35 @@ else
   echo "    (sketchybar needs Accessibility permission to draw the menu bar)"
 fi
 
+# --- Real menu bar icon (NSStatusItem), replaces the old sketchybar overlay ---
+MENU_LABEL="com.myisland.menubar"
+MENU_PLIST="$HOME/Library/LaunchAgents/$MENU_LABEL.plist"
+if command -v clang >/dev/null 2>&1; then
+  echo "==> Building menu bar icon"
+  bash "$SRC/menubar/build.sh"
+  cat > "$MENU_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$MENU_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/.local/bin/myisland-menubar</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+</dict>
+</plist>
+EOF
+  launchctl enable "gui/$UID/$MENU_LABEL" 2>/dev/null || true
+  launchctl bootout "gui/$UID/$MENU_LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID" "$MENU_PLIST"
+else
+  echo "==> clang not found, skipping menu bar icon (install Xcode Command Line Tools)"
+fi
+
 echo "==> Done. Run scripts/doctor.sh to verify the setup."
