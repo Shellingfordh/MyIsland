@@ -13,6 +13,10 @@
 #import <fcntl.h>
 
 static const CGFloat kPillHeight = 34.0;
+static const CGFloat kMediaPillHeight = 60.0;   // two rows: text + transport
+static const CGFloat kTextRowHeight = 30.0;
+static const CGFloat kButtonSize = 22.0;
+static const CGFloat kButtonGap = 10.0;
 static const CGFloat kPillMaxWidth = 460.0;
 static const CGFloat kPillMinWidth = 96.0;
 static const CGFloat kPillHPadding = 16.0;
@@ -56,7 +60,7 @@ static void MILog(NSString *fmt, ...) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 @end
 
-@interface MIAppDelegate : NSObject <NSApplicationDelegate>
+@interface MIAppDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) MIPillPanel *pill;
 @property(nonatomic, strong) NSTextField *label;
@@ -65,6 +69,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSImageView *artView;
 @property(nonatomic, strong) NSButton *prevBtn, *playBtn, *nextBtn;
 @property(nonatomic, strong) NSMenuItem *loginItem;
+@property(nonatomic, strong) NSMenuItem *axItem;
 @property(nonatomic, copy) NSString *lastNotifID;
 @property(nonatomic, strong) NSTimer *notifTimer;
 @property(nonatomic, strong) dispatch_source_t dirWatch;
@@ -80,6 +85,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *watchedAudioObjects;
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
+@property(nonatomic, assign) BOOL playbackPlaying;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -138,69 +144,66 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   return out;
 }
 
-// One layout pass for both modes. Window is re-centred from the screen midpoint
-// on every change, so a longer string can never leave the pill off-centre.
+// One layout pass for both modes. The window is re-centred from the screen
+// midpoint every time, so a longer title can never push the pill off-centre.
+// Media mode uses two rows: app icon + title on top, transport centred below.
 - (void)layoutPill {
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
-  // Media layout whenever audio is actually playing. Controls are shown only
-  // when the user expanded them (or the menu switch is on), so switching apps
-  // keeps a compact badge that is still one click away from full control.
   BOOL media = (self.audioActive || self.titleMedia) && !self.notifTimer;
-  BOOL showControls = media;  // 有音频输出就直接给控制，不需要点击
 
   NSSize textSize = self.label.attributedStringValue.size;
-  // +10: NSTextField keeps inner text-container insets; measuring the string
-  // alone makes the field narrower than its content and truncates the tail.
-  CGFloat textW = ceil(textSize.width) + 10.0;
+  CGFloat textW = ceil(textSize.width) + 10.0;   // NSTextField inner insets
   CGFloat textH = ceil(textSize.height);
-  CGFloat side = 24.0;             // artwork / button slot
-  CGFloat gap = 6.0;
-  CGFloat width = textW + 2.0 * kPillHPadding;
-  if (showControls) width += side + gap + 3.0 * side + 2.0 * gap + 8.0;
-  width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
 
-  NSRect f = NSMakeRect(0, 0, width, kPillHeight);
+  CGFloat btnRowW = 3.0 * kButtonSize + 2.0 * kButtonGap;
+  CGFloat width = textW + 2.0 * kPillHPadding;
+  if (media) width = MAX(width, btnRowW + 2.0 * kPillHPadding + 12.0);
+  width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
+  CGFloat height = media ? kMediaPillHeight : kPillHeight;
+
+  NSRect f = NSMakeRect(0, 0, width, height);
   f.origin.x = round(NSMidX(screen.frame) - width / 2.0);
-  f.origin.y = round(NSMaxY(screen.frame) - mb - kPillHeight / 2.0);
+  f.origin.y = round(NSMaxY(screen.frame) - mb - height / 2.0);
   [self.pill setFrame:f display:YES animate:NO];
 
   NSRect bounds = self.pill.contentView.bounds;
   self.rim.frame = bounds;
-  self.rim.cornerRadius = kPillHeight / 2.0;
+  self.rim.cornerRadius = height / 2.0;
+  self.glass.layer.cornerRadius = (height - 2.0) / 2.0;
 
-  // Label: explicit frame, vertically and horizontally centred inside its slot.
-  CGFloat labelX, labelW;
-  if (showControls) {
-    labelX = kPillHPadding + side + gap;
-    labelW = MIN(textW, width - labelX - (3.0 * side + 2.0 * gap + kPillHPadding));
-  } else {
-    labelW = MIN(textW, width - 2.0 * kPillHPadding);
-    labelX = round((width - labelW) / 2.0);
-  }
-  // Only truncate when we really hit the width cap, never on short labels.
+  CGFloat labelW = MIN(textW, width - 2.0 * kPillHPadding);
+  // Only truncate once the label really hits the width cap.
   self.label.cell.truncatesLastVisibleLine = (textW >= kPillMaxWidth - 2.0 * kPillHPadding);
-  self.label.frame = NSMakeRect(labelX, round((kPillHeight - textH) / 2.0) - 1.0, labelW, textH + 2.0);
+  if (media) {
+    self.label.frame = NSMakeRect(round((width - labelW) / 2.0),
+                                  height - kTextRowHeight + round((kTextRowHeight - textH) / 2.0),
+                                  labelW, textH + 2.0);
+  } else {
+    self.label.frame = NSMakeRect(round((width - labelW) / 2.0),
+                                  round((height - textH) / 2.0) - 1.0,
+                                  labelW, textH + 2.0);
+  }
 
-  self.artView.hidden = !showControls;
-  self.prevBtn.hidden = !showControls;
-  self.playBtn.hidden = !showControls;
-  self.nextBtn.hidden = !showControls;
-  if (showControls) {
-    CGFloat btnY = round((kPillHeight - side) / 2.0);
-    self.artView.frame = NSMakeRect(kPillHPadding, btnY, side, side);
-    CGFloat bx = width - kPillHPadding - side;
-    self.nextBtn.frame = NSMakeRect(bx, btnY, side, side);
-    self.playBtn.frame = NSMakeRect(bx - side - gap, btnY, side, side);
-    self.prevBtn.frame = NSMakeRect(bx - 2.0 * (side + gap), btnY, side, side);
+  self.artView.hidden = YES;   // artwork stays unavailable while Now Playing is gated
+  self.prevBtn.hidden = !media;
+  self.playBtn.hidden = !media;
+  self.nextBtn.hidden = !media;
+  if (media) {
+    CGFloat btnY = round((height - kTextRowHeight - kButtonSize) / 2.0) + 1.0;
+    CGFloat x = round((width - btnRowW) / 2.0);
+    self.prevBtn.frame = NSMakeRect(x, btnY, kButtonSize, kButtonSize);
+    self.playBtn.frame = NSMakeRect(x + kButtonSize + kButtonGap, btnY, kButtonSize, kButtonSize);
+    self.nextBtn.frame = NSMakeRect(x + 2.0 * (kButtonSize + kButtonGap), btnY,
+                                    kButtonSize, kButtonSize);
   }
 
   NSRect actual = self.pill.frame;
-  MILog(@"[MyIsland] mode=%@ screen=%.0fx%.0f scale=%.0f menuBar=%.0f width=%.0f centreX=%.0f screenMid=%.0f centreY=%.0f menuBarBottom=%.0f",
-        media ? (showControls ? @"media-expanded" : @"media-compact") : @"normal", screen.frame.size.width, screen.frame.size.height,
-        screen.backingScaleFactor, mb, actual.size.width,
-        NSMidX(actual), NSMidX(screen.frame), NSMidY(actual), NSMaxY(screen.frame) - mb);
+  MILog(@"[MyIsland] mode=%@ size=%.0fx%.0f centreX=%.0f screenMid=%.0f centreY=%.0f menuBarBottom=%.0f playing=%d",
+        media ? @"media" : @"normal", actual.size.width, actual.size.height,
+        NSMidX(actual), NSMidX(screen.frame), NSMidY(actual), NSMaxY(screen.frame) - mb,
+        self.playbackPlaying);
 }
 
 #pragma mark - Content
@@ -384,13 +387,26 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 - (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
-- (void)transportPlayPause:(id)sender { (void)sender; [self sendMediaCommand:2]; }     // kMRTogglePlayPause
 - (void)transportNext:(id)sender { (void)sender; [self sendMediaCommand:4]; }          // kMRNextTrack
 
 - (void)updatePlayButton {
-  NSString *symbol = self.nowPlayingPaused ? @"play.fill" : @"pause.fill";
-  self.playBtn.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
-  self.playBtn.toolTip = [self textZh:@"播放 / 暂停" en:@"Play / Pause"];
+  NSString *symbol = self.playbackPlaying ? @"pause.fill" : @"play.fill";
+  NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  img = [img imageWithSymbolConfiguration:
+             [NSImageSymbolConfiguration configurationWithPointSize:13
+                                                            weight:NSFontWeightSemibold]];
+  self.playBtn.image = img;
+  self.playBtn.toolTip = self.playbackPlaying
+      ? [self textZh:@"暂停" en:@"Pause"]
+      : [self textZh:@"播放" en:@"Play"];
+}
+
+- (void)transportPlayPause:(id)sender {
+  (void)sender;
+  self.playbackPlaying = !self.playbackPlaying;
+  [self updatePlayButton];
+  [self layoutPill];
+  [self sendMediaCommand:2];   // kMRTogglePlayPause
 }
 
 #pragma mark - Audio output detection (CoreAudio, event driven)
@@ -483,6 +499,11 @@ static void MIPostMediaKey(int key, BOOL down) {
   self.audioActive = active;
   if (chosen) self.audioPID = chosen;
   else if (!active) self.audioPID = 0;
+  BOOL playing = (chosen != 0);
+  if (playing != self.playbackPlaying) {
+    self.playbackPlaying = playing;
+    [self updatePlayButton];
+  }
 
   [self.audioGraceTimer invalidate];
   self.audioGraceTimer = nil;
@@ -597,6 +618,7 @@ static void MIPostMediaKey(int key, BOOL down) {
              action:@selector(openAccessibilitySettings:)
       keyEquivalent:@""];
   ax.target = self;
+  self.axItem = ax;
   [menu addItem:ax];
 
   [menu addItem:[NSMenuItem separatorItem]];
@@ -609,6 +631,14 @@ static void MIPostMediaKey(int key, BOOL down) {
   [menu addItem:quit];
   [self refreshLoginState];
   return menu;
+}
+
+- (void)menuWillOpen:(NSMenu *)menu {
+  (void)menu;
+  // Reflect the real state each time the menu opens; the checkbox is not a
+  // one-shot action, it shows whether the grant is currently active.
+  self.axItem.state = AXIsProcessTrusted() ? NSControlStateValueOn : NSControlStateValueOff;
+  [self refreshLoginState];
 }
 
 - (void)openAccessibilitySettings:(id)sender {
@@ -668,7 +698,9 @@ static void MIPostMediaKey(int key, BOOL down) {
   MIPillButton *button = [MIPillButton new];
   button.bordered = NO;
   button.bezelStyle = NSBezelStyleRegularSquare;
-  button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  button.image = [img imageWithSymbolConfiguration:
+      [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightSemibold]];
   button.contentTintColor = NSColor.whiteColor;
   button.target = self;
   button.action = action;
@@ -751,6 +783,7 @@ static void MIPostMediaKey(int key, BOOL down) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
   (void)note;
   self.sharedMenu = [self islandMenu];
+  self.sharedMenu.delegate = self;
   [self buildPill];
   [self buildStatusItem];
   [self updateFrontApp:nil];
