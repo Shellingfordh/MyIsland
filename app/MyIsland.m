@@ -86,6 +86,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
 @property(nonatomic, assign) BOOL playbackPlaying;
+@property(nonatomic, assign) BOOL userPaused;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -152,6 +153,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
   BOOL media = (self.audioActive || self.titleMedia) && !self.notifTimer;
+  if (!media && self.userPaused) self.userPaused = NO;
 
   NSSize textSize = self.label.attributedStringValue.size;
   CGFloat textW = ceil(textSize.width) + 10.0;   // NSTextField inner insets
@@ -392,11 +394,13 @@ static void MIPostMediaKey(int key, BOOL down) {
   MILog(@"[MyIsland] last-resort media key %d posted", key);
 }
 
-- (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
-- (void)transportNext:(id)sender { (void)sender; [self sendMediaCommand:4]; }          // kMRNextTrack
+- (void)transportPrev:(id)sender { (void)sender; MILog(@"[MyIsland] prev pressed"); [self sendMediaCommand:5]; }
+- (void)transportNext:(id)sender { (void)sender; MILog(@"[MyIsland] next pressed"); [self sendMediaCommand:4]; }
 
 - (void)updatePlayButton {
-  NSString *symbol = self.playbackPlaying ? @"pause.fill" : @"play.fill";
+  BOOL playing = (self.audioActive || self.titleMedia) && !self.userPaused;
+  self.playbackPlaying = playing;
+  NSString *symbol = playing ? @"pause.fill" : @"play.fill";
   NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
   img = [img imageWithSymbolConfiguration:
              [NSImageSymbolConfiguration configurationWithPointSize:13
@@ -409,7 +413,8 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
-  self.playbackPlaying = !self.playbackPlaying;
+  self.userPaused = !self.userPaused;
+  MILog(@"[MyIsland] user toggled play/pause -> userPaused=%d", self.userPaused);
   [self updatePlayButton];
   [self layoutPill];
   [self sendMediaCommand:2];   // kMRTogglePlayPause
@@ -674,8 +679,8 @@ static void MIPostMediaKey(int key, BOOL down) {
 
   // The source PNG ships with a white margin around the rounded square.
   // Crop to the artwork and clip to its rounded shape: no white edges in the bar.
-  NSRect crop = NSInsetRect(NSMakeRect(0, 0, src.size.width, src.size.height),
-                            src.size.width * 0.145, src.size.height * 0.145);
+  // 源图已裁掉白边，直接整幅绘制。
+  NSRect crop = NSMakeRect(0, 0, src.size.width, src.size.height);
   NSImage *icon = [NSImage imageWithSize:NSMakeSize(18, 18)
                                  flipped:NO
                           drawingHandler:^BOOL(NSRect dst) {
@@ -801,6 +806,7 @@ static void MIPostMediaKey(int key, BOOL down) {
   [self startNowPlaying];
   [self startAudioMonitor];
   [self removeLegacyLaunchAgent];
+  MILog(@"[MyIsland] AX trusted=%d", AXIsProcessTrusted());
   if (@available(macOS 13.0, *)) {
     MILog(@"[MyIsland] login item status=%ld", (long)SMAppService.mainAppService.status);
   }
