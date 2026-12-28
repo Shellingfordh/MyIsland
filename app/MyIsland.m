@@ -1,21 +1,23 @@
 // MyIsland — native Dynamic Island pill + real menu bar status item.
-// Event driven only: no timers polling the UI. Notifications arrive through a
-// vnode watch on the notifier's state file; the menu is localized to the system language.
+// Two visually distinct modes:
+//   normal     : app icon + window/web title, centred glass capsule
+//   nowPlaying : artwork + track + prev / play-pause / next transport buttons
+// Geometry is derived from measured content every pass: the window is re-centred
+// from the screen midpoint and every subview is laid out inside the pill bounds.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
-#import <fcntl.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <dlfcn.h>
+#import <fcntl.h>
 
-static const CGFloat kPillHeight = 32.0;
-static const CGFloat kPillMaxWidth = 380.0;
+static const CGFloat kPillHeight = 34.0;
+static const CGFloat kPillMaxWidth = 460.0;
 static const CGFloat kPillMinWidth = 96.0;
-static const CGFloat kPillHPadding = 18.0;
+static const CGFloat kPillHPadding = 16.0;
 static NSString *const kAgentLabel = @"com.myisland.app";
+static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
 
-// Always log to a file as well: when LaunchServices starts the app there is no
-// LaunchAgent stdout redirection, so NSLog alone would leave no trace.
 static void MILog(NSString *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
@@ -31,7 +33,6 @@ static void MILog(NSString *fmt, ...) {
   [fh writeData:data];
   [fh closeFile];
 }
-static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
 
 @interface MIPillPanel : NSPanel
 @end
@@ -45,6 +46,9 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
 @property(nonatomic, strong) MIPillPanel *pill;
 @property(nonatomic, strong) NSTextField *label;
 @property(nonatomic, strong) CAGradientLayer *rim;
+@property(nonatomic, strong) NSVisualEffectView *glass;
+@property(nonatomic, strong) NSImageView *artView;
+@property(nonatomic, strong) NSButton *prevBtn, *playBtn, *nextBtn;
 @property(nonatomic, strong) NSMenuItem *loginItem;
 @property(nonatomic, copy) NSString *lastNotifID;
 @property(nonatomic, strong) NSTimer *notifTimer;
@@ -52,11 +56,14 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
 @property(nonatomic, strong) NSMenu *sharedMenu;
 @property(nonatomic, copy) NSString *windowTitle;
 @property(nonatomic, copy) NSString *nowPlayingText;
+@property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL nowPlayingActive;
+@property(nonatomic, assign) BOOL nowPlayingPaused;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
 @property(nonatomic, assign) void *mrGetInfo;
+@property(nonatomic, assign) void *mrSendCommand;
 - (void)updateWindowTitle;
 - (void)observeFrontApp;
 - (void)refreshContent;
@@ -74,8 +81,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 #pragma mark - Localization
 
 - (BOOL)isChinese {
-  NSString *lang = NSLocale.preferredLanguages.firstObject ?: @"en";
-  return [lang hasPrefix:@"zh"];
+  return [NSLocale.preferredLanguages.firstObject ?: @"en" hasPrefix:@"zh"];
 }
 - (NSString *)textZh:(NSString *)zh en:(NSString *)en {
   return [self isChinese] ? zh : en;
@@ -95,7 +101,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   if (icon) {
     NSTextAttachment *attachment = [NSTextAttachment new];
     attachment.image = icon;
-    attachment.bounds = NSMakeRect(0, -3.5, 16, 16);  // optically centred on the text line
+    attachment.bounds = NSMakeRect(0, -3.0, 16, 16);
     [out appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
     [out appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
   }
@@ -111,42 +117,77 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   return out;
 }
 
-// Pill vertical centre == menu bar bottom edge; content centred as one unit.
+// One layout pass for both modes. Window is re-centred from the screen midpoint
+// on every change, so a longer string can never leave the pill off-centre.
 - (void)layoutPill {
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
+  BOOL media = self.nowPlayingActive && self.nowPlayingText.length > 0 && !self.notifTimer;
 
-  CGFloat contentWidth = ceil(self.label.attributedStringValue.size.width);
-  CGFloat width = MAX(kPillMinWidth, MIN(kPillMaxWidth, contentWidth + 2.0 * kPillHPadding));
+  NSSize textSize = self.label.attributedStringValue.size;
+  CGFloat textW = ceil(textSize.width);
+  CGFloat textH = ceil(textSize.height);
+  CGFloat side = 24.0;             // artwork / button slot
+  CGFloat gap = 6.0;
+  CGFloat width = textW + 2.0 * kPillHPadding;
+  if (media) width += side + gap + 3.0 * side + 2.0 * gap + 8.0;
+  width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
 
   NSRect f = NSMakeRect(0, 0, width, kPillHeight);
   f.origin.x = round(NSMidX(screen.frame) - width / 2.0);
   f.origin.y = round(NSMaxY(screen.frame) - mb - kPillHeight / 2.0);
   [self.pill setFrame:f display:YES animate:NO];
 
-  self.rim.frame = self.pill.contentView.bounds;
+  NSRect bounds = self.pill.contentView.bounds;
+  self.rim.frame = bounds;
   self.rim.cornerRadius = kPillHeight / 2.0;
 
-  MILog(@"[MyIsland] screen=%.0fx%.0f scale=%.0f menuBar=%.0f pill=(%.0f, %.0f, %.0f, %.0f) centreY=%.0f menuBarBottom=%.0f",
-        screen.frame.size.width, screen.frame.size.height, screen.backingScaleFactor, mb,
-        f.origin.x, f.origin.y, f.size.width, f.size.height,
-        NSMidY(f), NSMaxY(screen.frame) - mb);
+  // Label: explicit frame, vertically and horizontally centred inside its slot.
+  CGFloat labelX, labelW;
+  if (media) {
+    labelX = kPillHPadding + side + gap;
+    labelW = MIN(textW, width - labelX - (3.0 * side + 2.0 * gap + kPillHPadding));
+  } else {
+    labelW = MIN(textW, width - 2.0 * kPillHPadding);
+    labelX = round((width - labelW) / 2.0);
+  }
+  self.label.frame = NSMakeRect(labelX, round((kPillHeight - textH) / 2.0) - 1.0, labelW, textH + 2.0);
+
+  self.artView.hidden = !media;
+  self.prevBtn.hidden = !media;
+  self.playBtn.hidden = !media;
+  self.nextBtn.hidden = !media;
+  if (media) {
+    CGFloat btnY = round((kPillHeight - side) / 2.0);
+    self.artView.frame = NSMakeRect(kPillHPadding, btnY, side, side);
+    CGFloat bx = width - kPillHPadding - side;
+    self.nextBtn.frame = NSMakeRect(bx, btnY, side, side);
+    self.playBtn.frame = NSMakeRect(bx - side - gap, btnY, side, side);
+    self.prevBtn.frame = NSMakeRect(bx - 2.0 * (side + gap), btnY, side, side);
+  }
+
+  NSRect actual = self.pill.frame;
+  MILog(@"[MyIsland] mode=%@ screen=%.0fx%.0f scale=%.0f menuBar=%.0f width=%.0f centreX=%.0f screenMid=%.0f centreY=%.0f menuBarBottom=%.0f",
+        media ? @"media" : @"normal", screen.frame.size.width, screen.frame.size.height,
+        screen.backingScaleFactor, mb, actual.size.width,
+        NSMidX(actual), NSMidX(screen.frame), NSMidY(actual), NSMaxY(screen.frame) - mb);
 }
+
+#pragma mark - Content
 
 // Priority: notification > Now Playing > focused window (web page) title > app name.
 - (void)refreshContent {
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-  NSString *title;
   if (self.nowPlayingActive && self.nowPlayingText.length) {
-    title = [@"🎵 " stringByAppendingString:self.nowPlayingText];
+    self.label.attributedStringValue = [self contentWithIcon:nil title:self.nowPlayingText];
   } else if (self.windowTitle.length) {
-    title = self.windowTitle;
+    self.label.attributedStringValue = [self contentWithIcon:app.icon title:self.windowTitle];
   } else {
-    title = app.localizedName ?: @"MyIsland";
+    self.label.attributedStringValue =
+        [self contentWithIcon:app.icon title:app.localizedName ?: @"MyIsland"];
   }
-  self.label.attributedStringValue = [self contentWithIcon:app.icon title:title];
   [self layoutPill];
 }
 
@@ -187,7 +228,6 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
 - (void)observeFrontApp {
   if (!AXIsProcessTrusted()) {
-    // Ask once; without this the pill can only show app names.
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
       (__bridge id)kAXTrustedCheckOptionPrompt : @YES
     });
@@ -219,6 +259,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   self.mrHandle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
   if (!self.mrHandle) { MILog(@"[MyIsland] MediaRemote unavailable"); return; }
   self.mrGetInfo = dlsym(self.mrHandle, "MRMediaRemoteGetNowPlayingInfo");
+  self.mrSendCommand = dlsym(self.mrHandle, "MRMediaRemoteSendCommand");
   void (*reg)(dispatch_queue_t) = dlsym(self.mrHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
   if (!self.mrGetInfo || !reg) { MILog(@"[MyIsland] MediaRemote symbols missing"); return; }
   reg(dispatch_get_main_queue());
@@ -237,13 +278,35 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     NSString *title = dict[@"kMRMediaRemoteNowPlayingInfoTitle"];
     NSString *artist = dict[@"kMRMediaRemoteNowPlayingInfoArtist"];
     double rate = [dict[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
-    self.nowPlayingActive = rate > 0.01 && title.length > 0;
+    self.nowPlayingActive = title.length > 0;
+    self.nowPlayingPaused = rate <= 0.01;
     self.nowPlayingText = (artist.length && title.length)
         ? [NSString stringWithFormat:@"%@ — %@", artist, title]
         : title;
-    if (title.length) MILog(@"[MyIsland] nowPlaying rate=%.2f %@ — %@", rate, artist, title);
+    NSData *art = dict[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
+    self.nowPlayingArtwork = art.length ? [[NSImage alloc] initWithData:art] : nil;
+    self.artView.image = self.nowPlayingArtwork;
+    [self updatePlayButton];
+    MILog(@"[MyIsland] nowPlaying active=%d rate=%.2f art=%d %@ — %@",
+          self.nowPlayingActive, rate, (int)art.length, artist, title);
     [self refreshContent];
   });
+}
+
+- (void)sendMediaCommand:(int)command {
+  if (!self.mrSendCommand) return;
+  Boolean (*send)(int, NSDictionary *) = self.mrSendCommand;
+  send(command, nil);
+}
+
+- (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
+- (void)transportPlayPause:(id)sender { (void)sender; [self sendMediaCommand:2]; }     // kMRTogglePlayPause
+- (void)transportNext:(id)sender { (void)sender; [self sendMediaCommand:4]; }          // kMRNextTrack
+
+- (void)updatePlayButton {
+  NSString *symbol = self.nowPlayingPaused ? @"play.fill" : @"pause.fill";
+  self.playBtn.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  self.playBtn.toolTip = [self textZh:@"播放 / 暂停" en:@"Play / Pause"];
 }
 
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
@@ -266,7 +329,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   self.notifTimer = [NSTimer scheduledTimerWithTimeInterval:6.0 repeats:NO block:^(NSTimer *t) {
     (void)t;
     weakSelf.notifTimer = nil;
-    [weakSelf updateFrontApp:nil];
+    [weakSelf refreshContent];
   }];
 }
 
@@ -286,9 +349,6 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
 #pragma mark - Launch at Login (SMAppService — same switch as System Settings)
 
-// launchctl's disabled flag is NOT the user-facing setting: macOS 13+ keeps
-// "Login Items & Background Items" in BackgroundTaskManagement. Only
-// SMAppService reflects what System Settings actually shows.
 - (BOOL)launchAtLoginEnabled {
   if (@available(macOS 13.0, *)) {
     return SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
@@ -317,6 +377,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 }
 
 // The old LaunchAgent duplicates what BTM does and would start the app twice.
+// Only disable + delete the plist: bootout would kill this running process.
 - (void)removeLegacyLaunchAgent {
   NSString *plist = [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist",
                                                NSHomeDirectory(), kAgentLabel];
@@ -326,7 +387,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   task.arguments = @[ @"disable", [NSString stringWithFormat:@"gui/%d/%@", getuid(), kAgentLabel] ];
   @try { [task launch]; } @catch (NSException *e) { (void)e; }
   [NSFileManager.defaultManager removeItemAtPath:plist error:nil];
-  MILog(@"[MyIsland] removed legacy LaunchAgent, login is managed by the system login item now");
+  MILog(@"[MyIsland] removed legacy LaunchAgent");
 }
 
 #pragma mark - Menu
@@ -398,6 +459,18 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
 #pragma mark - Pill
 
+- (NSButton *)transportButton:(NSString *)symbol action:(SEL)action {
+  NSButton *button = [NSButton new];
+  button.bordered = NO;
+  button.bezelStyle = NSBezelStyleRegularSquare;
+  button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+  button.contentTintColor = NSColor.whiteColor;
+  button.target = self;
+  button.action = action;
+  button.hidden = YES;
+  return button;
+}
+
 - (void)buildPill {
   self.pill = [[MIPillPanel alloc]
       initWithContentRect:NSMakeRect(0, 0, kPillMinWidth, kPillHeight)
@@ -420,8 +493,6 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   content.layer.cornerRadius = kPillHeight / 2.0;
   content.layer.masksToBounds = YES;
 
-  // Gradient rim in the product colours; the glass sits 1px inside it,
-  // so only a hairline gradient ring is visible around the pill.
   self.rim = [CAGradientLayer layer];
   self.rim.colors = @[
     (id)[NSColor colorWithRed:0.35 green:0.62 blue:1.00 alpha:0.85].CGColor,
@@ -433,29 +504,37 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   self.rim.endPoint = CGPointMake(1, 1);
   [content.layer addSublayer:self.rim];
 
-  NSVisualEffectView *glass =
-      [[NSVisualEffectView alloc] initWithFrame:NSInsetRect(content.bounds, 1.0, 1.0)];
-  glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  glass.material = NSVisualEffectMaterialPopover;
-  glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-  glass.state = NSVisualEffectStateActive;
-  glass.wantsLayer = YES;
-  glass.layer.cornerRadius = (kPillHeight - 2.0) / 2.0;
-  glass.layer.masksToBounds = YES;
-  [content addSubview:glass];
+  self.glass = [[NSVisualEffectView alloc] initWithFrame:NSInsetRect(content.bounds, 1.0, 1.0)];
+  self.glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  self.glass.material = NSVisualEffectMaterialPopover;
+  self.glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+  self.glass.state = NSVisualEffectStateActive;
+  self.glass.wantsLayer = YES;
+  self.glass.layer.cornerRadius = (kPillHeight - 2.0) / 2.0;
+  self.glass.layer.masksToBounds = YES;
+  [content addSubview:self.glass];
 
   self.label = [NSTextField labelWithString:@""];
-  self.label.translatesAutoresizingMaskIntoConstraints = NO;
   self.label.maximumNumberOfLines = 1;
   self.label.cell.usesSingleLineMode = YES;
   [content addSubview:self.label];
-  [NSLayoutConstraint activateConstraints:@[
-    [self.label.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
-    [self.label.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
-    [self.label.widthAnchor constraintLessThanOrEqualToAnchor:content.widthAnchor
-                                                   multiplier:1.0
-                                                     constant:-2.0 * kPillHPadding]
-  ]];
+
+  self.artView = [NSImageView new];
+  self.artView.imageScaling = NSImageScaleAxesIndependently;
+  self.artView.wantsLayer = YES;
+  self.artView.layer.cornerRadius = 6.0;
+  self.artView.layer.masksToBounds = YES;
+  self.artView.hidden = YES;
+  [content addSubview:self.artView];
+
+  self.prevBtn = [self transportButton:@"backward.fill" action:@selector(transportPrev:)];
+  self.playBtn = [self transportButton:@"pause.fill" action:@selector(transportPlayPause:)];
+  self.nextBtn = [self transportButton:@"forward.fill" action:@selector(transportNext:)];
+  self.prevBtn.toolTip = [self textZh:@"上一首" en:@"Previous"];
+  self.nextBtn.toolTip = [self textZh:@"下一首" en:@"Next"];
+  [content addSubview:self.prevBtn];
+  [content addSubview:self.playBtn];
+  [content addSubview:self.nextBtn];
 
   [self.pill orderFrontRegardless];
 }
