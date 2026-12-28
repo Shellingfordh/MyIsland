@@ -56,7 +56,7 @@ cd MyIsland
 ./scripts/install.sh        # 编译 universal 二进制 → 安装到 /Applications → 注册 LaunchAgent
 ```
 
-依赖：macOS 13+，Xcode Command Line Tools（提供 `clang`）。**不需要 Homebrew，不需要 SketchyBar。**
+依赖：macOS 13+，Xcode Command Line Tools（提供 `clang`）。**不需要 Homebrew，不需要 SketchyBar。** 安装脚本只负责编译、放入 `/Applications` 并启动；开机自启由 App 内菜单注册，不再写 LaunchAgent。
 
 自检：
 
@@ -77,8 +77,8 @@ cd MyIsland
 - **胶囊**：显示当前前台 App 的图标与名称，随切换即时更新。
 - **通知**：新通知到达时胶囊显示「🔔 标题：正文」，6 秒后自动还原为前台 App。整条链路是文件事件驱动，没有轮询。
 - **菜单栏 MyIsland 图标 / 胶囊右键**：
-  - 「开机启动 / Launch at Login」：带勾选状态，关闭后下次登录不再自启（不影响当前运行）。
-  - 「退出 MyIsland / Quit MyIsland」：停止胶囊、菜单栏图标与通知监听，并取消开机自启；重新运行 `./scripts/install.sh` 恢复。
+  - 「开机启动 / Launch at Login」：走 `SMAppService`，勾选状态与「系统设置 → 通用 → 登录项与后台项目」完全一致；默认不勾选，需要时自己打开。
+  - 「退出 MyIsland / Quit MyIsland」：只退出当前进程，不改动开机启动设置（与系统其他 App 行为一致）。
   - 菜单文字跟随系统语言（中文 / English）。
 - **卸载**：`./scripts/uninstall.sh`。
 
@@ -105,7 +105,7 @@ Reads only the frontmost app and screen geometry. No network access, no user fil
 
 - **胶囊不出现**：确认 `/Applications/MyIsland.app` 存在且 `launchctl list | grep myisland` 有 `com.myisland.app`；重跑 `./scripts/install.sh`。
 - **菜单栏点不动**：说明仍有 SketchyBar 覆盖层在运行，`./scripts/install.sh` 会自动停掉它，或手动 `pkill -x sketchybar`。
-- **日志**：`/tmp/myisland-app.log`（含每次布局的屏幕、菜单栏高度与胶囊坐标）。
+- **日志**：`/tmp/myisland-app.log`（含每次布局的屏幕、菜单栏高度、胶囊坐标，以及登录项状态：0 未注册 / 1 已启用 / 2 需批准 / 3 不存在）。
 
 ---
 

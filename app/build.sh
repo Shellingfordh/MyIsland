@@ -12,7 +12,7 @@ APP_DIR="${MYISLAND_APP_DIR:-/Applications/MyIsland.app}"
 mkdir -p "$BUILD"
 # Universal binary: Apple Silicon + Intel, one bundle for both.
 clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
-  -framework AppKit -framework QuartzCore \
+  -framework AppKit -framework QuartzCore -framework ServiceManagement \
   "$SRC_DIR/MyIsland.m" -o "$BUILD/MyIsland"
 lipo -info "$BUILD/MyIsland"
 

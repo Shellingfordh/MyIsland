@@ -9,12 +9,12 @@
 3. 图标与文字必须作为一个排版单元整体居中（NSTextAttachment + AutoLayout），禁止分别用像素偏移对齐。
 4. 菜单栏图标必须是真正的 `NSStatusItem`，使用正式 logo，且裁掉白边。
 5. 发布物必须是 universal（arm64 + x86_64）。
-6. App 安装到 `/Applications/MyIsland.app`，开机自启通过 LaunchAgent `com.myisland.app`。
+6. App 安装到 `/Applications/MyIsland.app`；开机自启用 `SMAppService` 注册，菜单勾选状态必须与系统设置一致，禁止只读 launchctl 状态。
 
 ## 当前功能
 - 显示当前前台 App 的图标与名称，随 `NSWorkspaceDidActivateApplicationNotification` 更新。
 - `NSVisualEffectView` 玻璃材质 + 品牌渐变 1px 描边。
-- 菜单栏图标与胶囊右键均提供「退出 MyIsland」，以及带勾选状态的「开机启动」（中英文随系统语言）。
+- 菜单栏图标与胶囊右键均提供「退出 MyIsland」，以及带勾选状态的「开机启动」（中英文随系统语言），状态取自 SMAppService。
 - 新通知在胶囊上展示 6 秒后自动还原；notifier 通过 kqueue 监听通知库文件变化触发，不做周期轮询。
 
 ## 明确不做

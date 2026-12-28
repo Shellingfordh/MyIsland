@@ -95,36 +95,13 @@ fi
 
 # --- Real menu bar icon (NSStatusItem), replaces the old sketchybar overlay ---
 # --- Native MyIsland app: pill window + real menu bar NSStatusItem ---
-APP_LABEL="com.myisland.app"
-APP_PLIST="$HOME/Library/LaunchAgents/$APP_LABEL.plist"
 if command -v clang >/dev/null 2>&1; then
-  echo "==> Building native MyIsland app"
+  echo "==> Building native MyIsland app (universal)"
   bash "$SRC/app/build.sh"
-  cat > "$APP_PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$APP_LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Applications/MyIsland.app/Contents/MacOS/MyIsland</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>/tmp/myisland-app.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/myisland-app.log</string>
-</dict>
-</plist>
-EOF
-  launchctl enable "gui/$UID/$APP_LABEL" 2>/dev/null || true
-  launchctl bootout "gui/$UID/$APP_LABEL" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID" "$APP_PLIST"
+  # Login start is registered by the app itself through SMAppService, so the
+  # System Settings toggle and the in-app checkbox always agree.
+  echo "==> Launching MyIsland"
+  open -g /Applications/MyIsland.app
 else
   echo "==> clang not found, skipping native app (install Xcode Command Line Tools)"
 fi

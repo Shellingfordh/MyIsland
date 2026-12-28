@@ -4,12 +4,31 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <fcntl.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 static const CGFloat kPillHeight = 32.0;
 static const CGFloat kPillMaxWidth = 380.0;
 static const CGFloat kPillMinWidth = 96.0;
 static const CGFloat kPillHPadding = 18.0;
 static NSString *const kAgentLabel = @"com.myisland.app";
+
+// Always log to a file as well: when LaunchServices starts the app there is no
+// LaunchAgent stdout redirection, so NSLog alone would leave no trace.
+static void MILog(NSString *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+  va_end(ap);
+  NSLog(@"%@", msg);
+  NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
+  NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+  NSString *path = @"/tmp/myisland-app.log";
+  NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+  if (!fh) { [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+             fh = [NSFileHandle fileHandleForWritingAtPath:path]; }
+  [fh seekToEndOfFile];
+  [fh writeData:data];
+  [fh closeFile];
+}
 static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
 
 @interface MIPillPanel : NSPanel
@@ -90,7 +109,7 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
   self.rim.frame = self.pill.contentView.bounds;
   self.rim.cornerRadius = kPillHeight / 2.0;
 
-  NSLog(@"[MyIsland] screen=%.0fx%.0f scale=%.0f menuBar=%.0f pill=(%.0f, %.0f, %.0f, %.0f) centreY=%.0f menuBarBottom=%.0f",
+  MILog(@"[MyIsland] screen=%.0fx%.0f scale=%.0f menuBar=%.0f pill=(%.0f, %.0f, %.0f, %.0f) centreY=%.0f menuBarBottom=%.0f",
         screen.frame.size.width, screen.frame.size.height, screen.backingScaleFactor, mb,
         f.origin.x, f.origin.y, f.size.width, f.size.height,
         NSMidY(f), NSMaxY(screen.frame) - mb);
@@ -116,7 +135,7 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
   if (!recID.length || !title.length || [recID isEqualToString:self.lastNotifID]) return;
   self.lastNotifID = recID;
 
-  NSLog(@"[MyIsland] notification %@", title);
+  MILog(@"[MyIsland] notification %@", title);
   [self.notifTimer invalidate];
   self.label.attributedStringValue = [self contentWithIcon:nil title:[@"🔔 " stringByAppendingString:title]];
   [self layoutPill];
@@ -143,66 +162,49 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
   dispatch_resume(self.dirWatch);
 }
 
-#pragma mark - Launch at Login
+#pragma mark - Launch at Login (SMAppService — same switch as System Settings)
 
-- (NSString *)agentPlistPath {
-  return [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist",
-                                    NSHomeDirectory(), kAgentLabel];
-}
-
-- (NSString *)runLaunchctl:(NSArray<NSString *> *)args {
-  NSTask *task = [NSTask new];
-  task.launchPath = @"/bin/launchctl";
-  task.arguments = args;
-  NSPipe *pipe = [NSPipe pipe];
-  task.standardOutput = pipe;
-  task.standardError = pipe;
-  @try {
-    [task launch];
-    [task waitUntilExit];
-  } @catch (NSException *e) {
-    return @"";
-  }
-  NSData *out = [[pipe fileHandleForReading] readDataToEndOfFile];
-  return [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] ?: @"";
-}
-
+// launchctl's disabled flag is NOT the user-facing setting: macOS 13+ keeps
+// "Login Items & Background Items" in BackgroundTaskManagement. Only
+// SMAppService reflects what System Settings actually shows.
 - (BOOL)launchAtLoginEnabled {
-  if (![NSFileManager.defaultManager fileExistsAtPath:[self agentPlistPath]]) return NO;
-  NSString *disabled = [self runLaunchctl:@[ @"print-disabled", [NSString stringWithFormat:@"gui/%d", getuid()] ]];
-  return ![disabled containsString:[NSString stringWithFormat:@"\"%@\" => disabled", kAgentLabel]];
-}
-
-- (void)writeAgentPlist {
-  NSString *exe = NSBundle.mainBundle.executablePath;
-  NSString *plist = [NSString stringWithFormat:
-      @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       "<plist version=\"1.0\"><dict>"
-       "<key>Label</key><string>%@</string>"
-       "<key>ProgramArguments</key><array><string>%@</string></array>"
-       "<key>RunAtLoad</key><true/><key>KeepAlive</key><false/>"
-       "<key>StandardOutPath</key><string>/tmp/myisland-app.log</string>"
-       "<key>StandardErrorPath</key><string>/tmp/myisland-app.log</string>"
-       "</dict></plist>\n", kAgentLabel, exe];
-  [plist writeToFile:[self agentPlistPath] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  if (@available(macOS 13.0, *)) {
+    return SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
+  }
+  return NO;
 }
 
 - (void)toggleLaunchAtLogin:(id)sender {
   (void)sender;
-  NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
-  if ([self launchAtLoginEnabled]) {
-    [self runLaunchctl:@[ @"bootout", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
-    [self runLaunchctl:@[ @"disable", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
-  } else {
-    [self writeAgentPlist];
-    [self runLaunchctl:@[ @"enable", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
-    [self runLaunchctl:@[ @"bootstrap", domain, [self agentPlistPath] ]];
+  if (@available(macOS 13.0, *)) {
+    NSError *error = nil;
+    BOOL ok;
+    if (SMAppService.mainAppService.status == SMAppServiceStatusEnabled) {
+      ok = [SMAppService.mainAppService unregisterAndReturnError:&error];
+    } else {
+      ok = [SMAppService.mainAppService registerAndReturnError:&error];
+    }
+    MILog(@"[MyIsland] toggle login item: ok=%d error=%@ status=%ld", ok, error,
+          (long)SMAppService.mainAppService.status);
   }
   [self refreshLoginState];
 }
 
 - (void)refreshLoginState {
   self.loginItem.state = [self launchAtLoginEnabled] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+// The old LaunchAgent duplicates what BTM does and would start the app twice.
+- (void)removeLegacyLaunchAgent {
+  NSString *plist = [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist",
+                                               NSHomeDirectory(), kAgentLabel];
+  if (![NSFileManager.defaultManager fileExistsAtPath:plist]) return;
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/bin/launchctl";
+  task.arguments = @[ @"disable", [NSString stringWithFormat:@"gui/%d/%@", getuid(), kAgentLabel] ];
+  @try { [task launch]; } @catch (NSException *e) { (void)e; }
+  [NSFileManager.defaultManager removeItemAtPath:plist error:nil];
+  MILog(@"[MyIsland] removed legacy LaunchAgent, login is managed by the system login item now");
 }
 
 #pragma mark - Menu
@@ -345,6 +347,10 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
   [self buildStatusItem];
   [self updateFrontApp:nil];
   [self startNotificationWatch];
+  [self removeLegacyLaunchAgent];
+  if (@available(macOS 13.0, *)) {
+    MILog(@"[MyIsland] login item status=%ld", (long)SMAppService.mainAppService.status);
+  }
 
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self
