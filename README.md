@@ -1,169 +1,110 @@
-# MyIsland — macOS 菜单栏灵动岛 / Dynamic Island for SketchyBar
+# MyIsland — macOS 灵动岛 / Dynamic Island for macOS
 
 <p align="center">
-  <img src="assets/myisland-icon.svg" width="96" alt="MyIsland icon" />
+  <img src="assets/myisland-icon.png" width="128" alt="MyIsland icon" />
 </p>
 
 **中文 | English**
-- 本 README 已中英文合并，方便搜索与分享。
 
-一句话：这是一个 **macOS 菜单栏灵动岛（Dynamic Island）** 风格的 **SketchyBar 插件**，让你的菜单栏像原生 **Siri 药丸**一样优雅，并提供 **OSD 替代**、**刘海适配**、**效率托盘**等能力。适合喜欢 **苹果 HIG**、极简 UI、玻璃拟态、菜单栏美化与 Apple Silicon 工作流的用户。
+一句话：原生 macOS 灵动岛。菜单栏底边正中一枚玻璃胶囊，显示当前前台 App 的图标与名称；系统菜单栏里还有一枚真正的 MyIsland 状态图标。Apple Silicon 与 Intel 双架构通用。
 
-A single‑file **bilingual README** for better SEO and sharing. MyIsland is a **Dynamic Island‑style menu bar widget** for macOS, built on **SketchyBar**. It feels like a native **Siri pill** with **OSD replacement**, notch‑aware layout, and a lightweight **productivity tray**.
-
-<p align="center">
-  <img src="assets/hero.svg" alt="MyIsland hero" />
-</p>
+A native Dynamic Island for macOS: a glass pill centred on the menu bar's bottom edge showing the frontmost app, plus a real `NSStatusItem` in the system menu bar. Universal binary for Apple Silicon and Intel.
 
 ---
 
-## 关键词 / Keywords（自然融入）
-macOS 灵动岛、Dynamic Island for macOS、SketchyBar 菜单栏插件、菜单栏美化、原生 UI、Apple HIG、OSD 替代、Siri 药丸、刘海 MacBook、生产力工具、玻璃拟态、菜单栏小组件、Apple Silicon workflow、menu bar widget.
+## v4.0：改为原生实现 / Native since v4.0
+
+4.0 之前基于 SketchyBar。已弃用，原因是结构性的：
+
+- SketchyBar 的 bar 是一条**全宽、置顶**的窗口，会压住系统菜单栏，导致菜单栏点不动。
+- 覆盖层图标会挡住系统状态图标的点击。
+- 窗口位置曾被子进程错误地设为屏幕外（`display=` 误用）。
+
+现在胶囊是一个只有自身大小的原生 `NSPanel`，菜单栏图标是真正的 `NSStatusItem`，不再有任何覆盖层。
+
+Before v4.0 MyIsland ran on SketchyBar. That approach was retired: its full-width topmost bar covered the system menu bar and swallowed clicks. The pill is now a small native `NSPanel` and the menu bar icon a real `NSStatusItem`.
 
 ---
 
-## 亮点 / Highlights
-- **刘海自适配**：notch / 非 notch 自动居中对齐。
-- **Notch‑aware layout**: perfectly centered on notch and non‑notch Macs.
-- **OSD 替代**：音量/亮度变化由药丸原生展示。
-- **OSD replacement**: native‑feeling volume/brightness feedback.
-- **Drop Box 投递箱**：拖拽文件 → Downloads / Desktop / Clipboard / AirDrop。
-- **Drop Box workflow**: drag files → Downloads / Desktop / Clipboard / AirDrop.
-- **系统语言适配**：自动本地化，可手动覆盖。
-- **System‑language aware**: auto‑localized with optional override.
-- **安全与可控**：不自动登录、不自动验证码、不注入 cookies。
-- **Manual and safe**: no auto‑login, no captcha automation, no cookie injection.
+## 特性 / Highlights
+
+- **精确定位**：胶囊垂直中线 = 系统菜单栏底边；按每台屏幕实测菜单栏高度计算（`NSMaxY(frame) - NSMaxY(visibleFrame)`），刘海屏、外接屏、不同缩放自动适配。
+- **居中排版**：App 图标作为附件嵌入文字，与名称构成同一段内容，用 AutoLayout 整体居中，不分别用像素偏移。
+- **原生玻璃**：`NSVisualEffectView` 真实模糊材质 + 品牌渐变细描边。
+- **真实 Logo**：菜单栏与 App 图标使用发布包中的正式 logo（`assets/myisland-icon.icns`），自动裁掉白边。
+- **不干扰系统**：窗口只覆盖胶囊自身，菜单栏其余区域点击不受影响。
+- **Universal**：arm64 + x86_64 单二进制。
 
 ---
 
-## 截图 / Screenshots
-> 当前为占位图，保证 README 即开即看。你可以用真实截图替换 `assets/` 中同名文件即可。
+## 安装 / Install
 
-**1）菜单栏灵动岛效果** / Pill in the menu bar
+**方式一：下载 DMG（推荐）**
 
-![MyIsland Screenshot 1](assets/screenshot-1.svg)
+从 [Releases](../../releases) 下载 `MyIsland-<version>-universal.dmg`，把 `MyIsland.app` 拖进 `/Applications`，然后运行安装脚本注册开机自启：
 
-**2）通知与控制态** / Notification & control feedback
+```bash
+cd /path/to/MyIsland        # 仓库目录
+./scripts/install.sh
+```
 
-![MyIsland Screenshot 2](assets/screenshot-2.svg)
+**方式二：源码构建**
 
-**3）Drop Box 投递箱** / Drag‑and‑drop workflow
+```bash
+git clone https://github.com/Shellingfordh/MyIsland.git
+cd MyIsland
+./scripts/install.sh        # 编译 universal 二进制 → 安装到 /Applications → 注册 LaunchAgent
+```
 
-![MyIsland Screenshot 3](assets/screenshot-3.svg)
+依赖：macOS 13+，Xcode Command Line Tools（提供 `clang`）。**不需要 Homebrew，不需要 SketchyBar。**
 
----
+自检：
 
-## 快速开始 / Quick Start
-1. 安装 SketchyBar：
-   ```bash
-   brew tap FelixKratz/formulae
-   brew install sketchybar
-   ```
-1. Install SketchyBar (same commands as above).
-2. 运行安装脚本（复制配置到 `~/.config/sketchybar/`、备份旧配置、安装通知监听 LaunchAgent）：
-   ```bash
-   ./scripts/install.sh
-   ```
-2. Run the installer (copies config to `~/.config/sketchybar/`, backs up the old one, installs the notifier LaunchAgent; same command as above).
-3. 启动 SketchyBar（`install.sh` 未发现它在运行时会自动执行这一步，并注册为登录启动）：
-   ```bash
-   brew services start sketchybar
-   ```
-3. Start SketchyBar (the installer does this automatically when it is not running).
-4. 自检：
-   ```bash
-   ./scripts/doctor.sh
-   ```
-4. Verify the setup (same command as above).
+```bash
+./scripts/doctor.sh
+```
 
-卸载：`./scripts/uninstall.sh`（Uninstall: same command）。
+打包发行版：
+
+```bash
+./scripts/package.sh 4.0.0  # 产出 .build/MyIsland-4.0.0-universal.dmg
+```
 
 ---
 
-## 操作与交互 / Controls
-- **单击 / 右键**：无动作（弹出菜单已移除）。
-- **Single click / right click**: no action (popup menu removed).
-- **退出**：系统菜单栏里的 MyIsland 图标（与 Wi-Fi、电池同级的原生 `NSStatusItem`）→ 「退出 MyIsland」。会停止 SketchyBar 和通知监听，并且不再自动拉起（重启电脑也不会）；想恢复就重新运行 `./scripts/install.sh`。
-- **Quit**: the MyIsland icon in the system menu bar (a native `NSStatusItem`, same level as Wi-Fi / battery) → “Quit MyIsland”. Stops SketchyBar and the notifier and keeps them stopped (also after reboot); run `./scripts/install.sh` to bring MyIsland back.
-- **双击**：Launchpad。
-- **Double click**: Launchpad.
-- **滚轮**：音量（普通滚动），亮度（Shift + 滚动）。
-- **Scroll**: volume (normal), brightness (Shift + scroll).
-- **键盘音量/亮度**：药丸自动显示变化。
-- **Keyboard volume/brightness**: pill shows changes automatically.
-- **暂无入口的功能**（脚本保留，等待重新绑定交互）：Flux / Night Shift、Context Cards、Hotness、Drop 目标切换、玻璃层开关、静音、托盘。
-- **Features without an entry point** (scripts kept, interaction to be re-bound): Flux / Night Shift, Context Cards, Hotness, Drop target, glass toggle, mute, tray.
+## 操作 / Controls
+
+- **胶囊**：显示当前前台 App 的图标与名称，随切换即时更新。
+- **菜单栏 MyIsland 图标 / 胶囊右键**：「退出 MyIsland」——停止胶囊、菜单栏图标与通知监听，并取消开机自启；重新运行 `./scripts/install.sh` 即可恢复。
+- **卸载**：`./scripts/uninstall.sh`。
 
 ---
 
-## Drop Box（刘海效率托盘）
-一个**安全的拖拽投递工作流**，不涉及危险自动化。
-Safe drag‑and‑drop workflow without risky automation.
+## 配置与文档 / Configuration & Docs
 
-1. 打开投递目录 `~/Downloads/MyIslandDrop`（可拖拽文件进去）。
-1. Open the drop folder `~/Downloads/MyIslandDrop` and drag files into it.
-2. 默认投递到 Downloads；切换 Desktop / Clipboard / AirDrop 的入口暂未绑定。
-2. Files go to Downloads by default; switching to Desktop / Clipboard / AirDrop is not bound yet.
-3. 拖拽文件到投递目录，药丸会在 ~1 秒内确认动作。
-3. Drag files in; the pill confirms within ~1s.
-
-默认投递目录：`~/Downloads/MyIslandDrop`（可用 `USER_DROP_DIR` 自定义）。
-Default folder: `~/Downloads/MyIslandDrop` (override with `USER_DROP_DIR`).
-
----
-
-## 配置 / Configuration
-- `userconfig.example.sh` → 复制为 `userconfig.sh`，用于位置偏移、玻璃层宽度等微调。
-- `userconfig.example.sh` → copy to `userconfig.sh` for offsets and glass width.
-- `config.example.json` → 复制为 `config.json`，用于热度/上下文开关与缓存。
-- `config.example.json` → copy to `config.json` for hotness/context toggles & cache.
-- `README_CONFIG.md` → 深入文档（结构与实现细节）。
-- `README_CONFIG.md` → deep‑dive docs.
-- `scripts/install.sh` / `scripts/uninstall.sh` / `scripts/doctor.sh` → 安装、卸载、自检。
-- `scripts/install.sh` / `scripts/uninstall.sh` / `scripts/doctor.sh` → install, uninstall, self-check.
-
----
-
-## 依赖 / Dependencies
-必需：
-- macOS + **SketchyBar**（`brew tap FelixKratz/formulae && brew install sketchybar`）
-- `osascript`, `curl`, `perl`
-- `python3`（热度解析、上下文卡片、通知监听、config.json）
-Required:
-- macOS + **SketchyBar** (same install command as above)
-- `osascript`, `curl`, `perl`
-- `python3` (hotness parsing, context cards, notification watcher, config.json)
-
-可选：
-- `brightness` CLI（滚轮调亮度）
-- `nightlight` CLI（Flux 风格夜览控制）
-Optional:
-- `brightness` CLI (scroll brightness)
-- `nightlight` CLI (Flux‑style Night Shift control)
+- `README_CONFIG.md`：定位算法、结构、退出流程的实现细节。
+- `REQUIREMENTS_v4.0.md`：当前版本需求与边界。
+- `ERROR_LOG.md`：历史问题与修复记录。
+- `plugins/`、`sketchybarrc`：**旧版 SketchyBar 实现的遗留文件**，当前版本不再加载，保留供参考与后续功能迁移。
 
 ---
 
 ## 隐私与安全 / Privacy & Safety
-MyIsland 只响应**用户主动行为**，不做隐式自动化，不会自动登录、自动验证码或注入 cookies。
-MyIsland reacts only to explicit user actions. No auto‑login, no captcha automation, no cookie injection.
+
+只读取前台 App 信息（`NSWorkspace.frontmostApplication`）与屏幕几何，不联网、不读取用户文件、不做任何隐式自动化。
+
+Reads only the frontmost app and screen geometry. No network access, no user files, no implicit automation.
 
 ---
 
 ## 常见问题 / Troubleshooting
-- **通知不显示**：通知监听需要读取通知数据库，请给运行 `notifier.sh` 的进程（LaunchAgent 下的 `/bin/bash`，或终端）开启「完全磁盘访问权限」；并确认 `scripts/doctor.sh` 的通知数据库检查通过。
-- **Notifications not showing**: the watcher reads the Notification Center database; grant Full Disk Access to the process running `notifier.sh` (the `/bin/bash` LaunchAgent, or your terminal), and check `scripts/doctor.sh`.
-- **权限弹窗**：首次运行请允许 `System Events` 权限。
-- **Permission prompts**: allow `System Events` when prompted.
-- **药丸不显示**：确认 SketchyBar 已运行（`brew services start sketchybar`），并在 系统设置 → 隐私与安全性 → 辅助功能 中允许 SketchyBar。
-- **Pill not showing**: make sure SketchyBar is running and allowed in System Settings → Privacy & Security → Accessibility.
 
----
-
-## 文档 / Docs
-- `README_CONFIG.md`
-- `REQUIREMENTS_v3.0.md`
+- **胶囊不出现**：确认 `/Applications/MyIsland.app` 存在且 `launchctl list | grep myisland` 有 `com.myisland.app`；重跑 `./scripts/install.sh`。
+- **菜单栏点不动**：说明仍有 SketchyBar 覆盖层在运行，`./scripts/install.sh` 会自动停掉它，或手动 `pkill -x sketchybar`。
+- **日志**：`/tmp/myisland-app.log`（含每次布局的屏幕、菜单栏高度与胶囊坐标）。
 
 ---
 
 ## License
+
 GPL-3.0-only (see `LICENSE`).

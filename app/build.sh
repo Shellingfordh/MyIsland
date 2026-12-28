@@ -10,8 +10,11 @@ BUILD="$ROOT/.build"
 APP_DIR="${MYISLAND_APP_DIR:-/Applications/MyIsland.app}"
 
 mkdir -p "$BUILD"
-clang -fobjc-arc -O2 -framework AppKit -framework QuartzCore \
+# Universal binary: Apple Silicon + Intel, one bundle for both.
+clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
+  -framework AppKit -framework QuartzCore \
   "$SRC_DIR/MyIsland.m" -o "$BUILD/MyIsland"
+lipo -info "$BUILD/MyIsland"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BUILD/MyIsland" "$APP_DIR/Contents/MacOS/MyIsland"

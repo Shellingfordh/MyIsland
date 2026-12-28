@@ -1,0 +1,33 @@
+# REQUIREMENTS v4.0 — 原生灵动岛
+
+## 目标
+用一个原生 macOS 程序取代 SketchyBar 覆盖层，提供「菜单栏底边正中的玻璃胶囊 + 系统菜单栏真实图标」，并保证系统菜单栏可正常点击。
+
+## 硬性约束
+1. 胶囊窗口只能是胶囊自身大小，禁止全宽置顶 bar（会吞掉菜单栏点击）。
+2. 胶囊垂直中线 = 系统菜单栏底边，按屏幕实测菜单栏高度计算，禁止写死机型或分辨率。
+3. 图标与文字必须作为一个排版单元整体居中（NSTextAttachment + AutoLayout），禁止分别用像素偏移对齐。
+4. 菜单栏图标必须是真正的 `NSStatusItem`，使用正式 logo，且裁掉白边。
+5. 发布物必须是 universal（arm64 + x86_64）。
+6. App 安装到 `/Applications/MyIsland.app`，开机自启通过 LaunchAgent `com.myisland.app`。
+
+## 当前功能
+- 显示当前前台 App 的图标与名称，随 `NSWorkspaceDidActivateApplicationNotification` 更新。
+- `NSVisualEffectView` 玻璃材质 + 品牌渐变 1px 描边。
+- 菜单栏图标与胶囊右键均提供「退出 MyIsland」。
+
+## 明确不做
+- 不再加载 `sketchybarrc` 与 `plugins/` 下的旧实现（保留作迁移参考）。
+- 不引入自动登录、验证码自动化、cookie 注入等行为。
+
+## 待迁移（旧版能力，接原生实现后再开放）
+- 音量/亮度 OSD、滚轮手势。
+- Context Cards、Hotness、Drop Box。
+- 通知在胶囊上的展示（当前仅保留 notifier LaunchAgent）。
+
+## 验收
+1. `./scripts/install.sh` 一次装完，`./scripts/doctor.sh` 全绿。
+2. 胶囊中线与菜单栏底边重合，日志中 `centreY == menuBarBottom`。
+3. 系统菜单栏各图标与菜单均可正常点击。
+4. `lipo -info` 显示 arm64 + x86_64。
+5. 退出后重启电脑不会自动拉起。
