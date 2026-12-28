@@ -13,5 +13,7 @@
   <key>CFBundleVersion</key><string>4.1.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>MyIsland 读取浏览器当前标签页的媒体播放状态，用于让播放/暂停图标和实际播放保持一致。</string>
 </dict>
 </plist>

@@ -10,6 +10,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <dlfcn.h>
 #import <CoreAudio/CoreAudio.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <AVFoundation/AVFoundation.h>
 #import <fcntl.h>
 
 static const CGFloat kPillHeight = 34.0;
@@ -89,6 +91,11 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) NSTimeInterval lastManualToggleAt;
 @property(nonatomic, assign) AXUIElementRef playerToggle;
 @property(nonatomic, strong) NSTimer *playerStateTimer;
+@property(nonatomic, assign) BOOL browserProbeRunning;
+@property(nonatomic, strong) NSTask *browserProbeTask;
+@property(nonatomic, assign) BOOL browserStateTrusted;
+@property(nonatomic, assign) BOOL browserJSEnabling;
+@property(nonatomic, assign) NSTimeInterval lastEnableAttemptAt;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -97,6 +104,15 @@ static void MILog(NSString *fmt, ...) {
 - (void)updateWindowTitle;
 - (void)observeFrontApp;
 - (void)refreshContent;
+- (NSString *)labelOf:(AXUIElementRef)el;
+- (NSRunningApplication *)chromiumBrowser;
+- (void)pollBrowserPlayback;
+- (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err;
+- (void)refreshPlaybackState;
+- (void)updatePlayerStateTimer;
+- (BOOL)togglePlaybackViaBrowser;
+- (BOOL)enableBrowserAppleEventsJS;
+- (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles;
 @end
 
 static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
@@ -235,6 +251,24 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
         [self contentWithIcon:front.icon title:front.localizedName ?: @"MyIsland"];
   }
   [self layoutPill];
+  [self updatePlayerStateTimer];
+}
+
+// 媒体态轮询：进入媒体态就开始读页面播放状态，离开就停。
+- (void)updatePlayerStateTimer {
+  BOOL media = (self.titleMedia || self.audioActive) && !self.notifTimer;
+  if (media && !self.playerStateTimer) {
+    self.playerStateTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES
+                                                              block:^(NSTimer *t) {
+      (void)t;
+      [self refreshPlaybackState];
+    }];
+    [self refreshPlaybackState];
+  } else if (!media && self.playerStateTimer) {
+    [self.playerStateTimer invalidate];
+    self.playerStateTimer = nil;
+    if (self.playerToggle) { CFRelease(self.playerToggle); self.playerToggle = NULL; }
+  }
 }
 
 // System Now Playing is gated on this macOS, and audio output misses muted or
@@ -452,19 +486,59 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
-  // 先翻转图标，保证点击一定有反馈；随后若能从 AX 读到真实标签再校正。
+  // 先翻转图标，保证点击一定有反馈；随后若能从页面读到真实状态再校正。
   self.playbackPlaying = !self.playbackPlaying;
+  self.lastManualToggleAt = [NSDate timeIntervalSinceReferenceDate];
   [self updatePlayButton];
   [self layoutPill];
   MILog(@"[MyIsland] manual play/pause -> playing=%d", self.playbackPlaying);
 
-  if (self.playerToggle && AXUIElementPerformAction(self.playerToggle, kAXPressAction) == kAXErrorSuccess) {
+  // 浏览器里直接驱动页面媒体元素：不要求浏览器在前台，也不受媒体键路由影响。
+  if (self.browserStateTrusted && [self togglePlaybackViaBrowser]) {
+    // 页面状态由轮询回填
+  } else if (self.playerToggle && AXUIElementPerformAction(self.playerToggle, kAXPressAction) == kAXErrorSuccess) {
     MILog(@"[MyIsland] pressed AX player button");
   } else {
     [self sendMediaCommand:2];
   }
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{ [self refreshPlayerState]; });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{ [self refreshPlaybackState]; });
+}
+
+// 在浏览器页面里直接切换起播/暂停；当前标签没有媒体元素时返回 NO 交给调用方兜底。
+- (BOOL)togglePlaybackViaBrowser {
+  NSRunningApplication *browser = [self chromiumBrowser];
+  if (!browser) return NO;
+  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio');"
+                  "for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended){m[i].pause();return 'S'}}"
+                  "if(m.length){m[0].play();return 'P'}return 'N'})()";
+  NSString *script = [NSString stringWithFormat:
+    @"tell application \"%@\"\n"
+     "  repeat with w in windows\n"
+     "    try\n"
+     "      set r to (execute (active tab of w) javascript \"%@\")\n"
+     "      if r is not \"N\" then return r\n"
+     "    end try\n"
+     "  end repeat\n"
+     "  return \"N\"\n"
+     "end tell", browser.localizedName ?: @"Google Chrome", js];
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/usr/bin/osascript";
+  task.arguments = @[ @"-e", script ];
+  NSPipe *pipe = [NSPipe pipe];
+  task.standardOutput = pipe;
+  task.standardError = [NSPipe pipe];
+  @try { [task launch]; } @catch (NSException *e) {
+    MILog(@"[MyIsland] toggle osascript failed: %@", e.reason);
+    return NO;
+  }
+  task.terminationHandler = ^(NSTask *t) {
+    NSData *d = [pipe.fileHandleForReading readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"";
+    MILog(@"[MyIsland] page toggle -> %@", [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+    (void)t;
+  };
+  return YES;
 }
 
 #pragma mark - Audio output detection (CoreAudio, event driven)
@@ -557,27 +631,17 @@ static void MIPostMediaKey(int key, BOOL down) {
   self.audioActive = active;
   if (chosen) self.audioPID = chosen;
   else if (!active) self.audioPID = 0;
-  // 手动点击后 2 秒内不用音频状态覆盖图标，之后仍以真实输出为准。
+  // 手动点击后 2 秒内不用音频状态覆盖图标；页面 JS 可用时以页面真实状态为准
+  // （Chrome 暂停后音频流不关，输出标志一直为 1，不能用来判断暂停）。
   BOOL playing = (chosen != 0);
-  if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 2.0 &&
+  if (!self.browserStateTrusted &&
+      [NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 2.0 &&
       playing != self.playbackPlaying) {
     self.playbackPlaying = playing;
     [self updatePlayButton];
     [self layoutPill];
   }
 
-  if ((self.titleMedia || self.audioActive) && !self.playerStateTimer) {
-    self.playerStateTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES
-                                                              block:^(NSTimer *t) {
-      (void)t;
-      [self refreshPlayerState];
-    }];
-    [self refreshPlayerState];
-  } else if (!(self.titleMedia || self.audioActive) && self.playerStateTimer) {
-    [self.playerStateTimer invalidate];
-    self.playerStateTimer = nil;
-    if (self.playerToggle) { CFRelease(self.playerToggle); self.playerToggle = NULL; }
-  }
   [self.audioGraceTimer invalidate];
   self.audioGraceTimer = nil;
   if (active && !chosen) {
@@ -595,6 +659,205 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 #pragma mark - Diagnostic command file
+
+#pragma mark - Browser playback state (AppleScript + page JavaScript)
+
+// Chrome keeps its audio stream open while paused, so the HAL output flag cannot
+// tell play from pause. The page itself knows: video.paused is authoritative, it
+// costs nothing, and it does not care whether the system is muted.
+- (NSRunningApplication *)chromiumBrowser {
+  for (NSString *bid in @[ @"com.google.Chrome", @"com.google.Chrome.canary",
+                           @"com.microsoft.edgemac", @"com.brave.Browser", @"company.thebrowser.Browser" ]) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid].firstObject;
+    if (app) return app;
+  }
+  return nil;
+}
+
+- (void)pollBrowserPlayback {
+  if (self.browserProbeRunning) return;
+  NSRunningApplication *browser = [self chromiumBrowser];
+  if (!browser) { self.browserStateTrusted = NO; return; }
+  NSString *appName = browser.localizedName ?: @"Google Chrome";
+  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio');"
+                  "if(!m.length)return 'N';"
+                  "for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended)return 'P'}return 'S'})()";
+  // 只看每个窗口当前标签：几十上百个后台标签逐个问一遍会让一次探测拖到数秒，
+  // 直接把轮询堵死。后台标签真有媒体在放时，音频输出标志会兜住媒体态。
+  NSString *script = [NSString stringWithFormat:
+    @"tell application \"%@\"\n"
+     "  set sawMedia to false\n"
+     "  repeat with w in windows\n"
+     "    try\n"
+     "      set r to (execute (active tab of w) javascript \"%@\")\n"
+     "      if r is \"P\" then return \"P\"\n"
+     "      if r is \"S\" then set sawMedia to true\n"
+     "    end try\n"
+     "  end repeat\n"
+     "  if sawMedia then return \"S\"\n"
+     "  return \"N\"\n"
+     "end tell", appName, js];
+
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/usr/bin/osascript";
+  task.arguments = @[ @"-e", script ];
+  NSPipe *outPipe = [NSPipe pipe], *errPipe = [NSPipe pipe];
+  task.standardOutput = outPipe;
+  task.standardError = errPipe;
+  self.browserProbeRunning = YES;
+  __weak typeof(self) weakSelf = self;
+  task.terminationHandler = ^(NSTask *t) {
+    (void)t;
+    NSData *od = [outPipe.fileHandleForReading readDataToEndOfFile];
+    NSData *ed = [errPipe.fileHandleForReading readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:od encoding:NSUTF8StringEncoding] ?: @"";
+    NSString *err = [[NSString alloc] initWithData:ed encoding:NSUTF8StringEncoding] ?: @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+      weakSelf.browserProbeRunning = NO;
+      weakSelf.browserProbeTask = nil;
+      [weakSelf handleBrowserProbeOutput:out error:err];
+    });
+  };
+  @try { [task launch]; }
+  @catch (NSException *e) {
+    self.browserProbeRunning = NO;
+    MILog(@"[MyIsland] osascript launch failed: %@", e.reason);
+    return;
+  }
+  self.browserProbeTask = task;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+    if (task.isRunning) {
+      [task terminate];
+      MILog(@"[MyIsland] browser probe timeout, terminated");
+    }
+  });
+}
+
+- (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err {
+  NSString *code = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if ([code isEqualToString:@"P"] || [code isEqualToString:@"S"] || [code isEqualToString:@"N"]) {
+    self.browserStateTrusted = YES;
+    self.browserJSEnabling = NO;
+    if ([code isEqualToString:@"N"]) return;  // JS 可用，只是当前没有媒体元素
+    BOOL playing = [code isEqualToString:@"P"];
+    // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
+    if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 1.5 &&
+        playing != self.playbackPlaying) {
+      self.playbackPlaying = playing;
+      [self updatePlayButton];
+      [self layoutPill];
+      MILog(@"[MyIsland] page state=%@ -> playing=%d", code, playing);
+    }
+    return;
+  }
+  self.browserStateTrusted = NO;
+  if ([err containsString:@"turned off"] || [err containsString:@"Allow JavaScript from Apple Events"]) {
+    // Chrome 默认关掉了 Apple Events 执行 JS，打开一次即可长期生效。
+    // 打不开（Chrome 不在前台等）时限流重试，避免每秒去动一次浏览器菜单。
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!self.browserJSEnabling && now - self.lastEnableAttemptAt > 30.0) {
+      self.lastEnableAttemptAt = now;
+      self.browserJSEnabling = YES;
+      MILog(@"[MyIsland] enabling 'Allow JavaScript from Apple Events' via menu");
+      BOOL ok = [self enableBrowserAppleEventsJS];
+      MILog(@"[MyIsland] enable js menu -> %d", ok);
+      if (!ok) self.browserJSEnabling = NO;
+    }
+    return;
+  }
+  if ([err containsString:@"Not authorized"] || [err containsString:@"-1743"]) {
+    MILog(@"[MyIsland] Apple Events denied for browser (grant Automation once)");
+    return;
+  }
+  if (err.length) MILog(@"[MyIsland] browser probe: %@", err);
+}
+
+- (void)refreshPlaybackState {
+  if ([self chromiumBrowser]) { [self pollBrowserPlayback]; return; }
+  [self refreshPlayerState];  // Safari / 原生播放器仍走 AX 标签
+}
+
+// Chrome 菜单「View > Developer > Allow JavaScript from Apple Events」默认关闭。
+// MyIsland 已有辅助功能权限，替用户打开一次；只在确实未勾选时点，避免反向关掉。
+- (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles {
+  CFTypeRef kids = NULL;
+  if (AXUIElementCopyAttributeValue(element, kAXChildrenAttribute, &kids) != kAXErrorSuccess || !kids) return NULL;
+  AXUIElementRef found = NULL;
+  for (id child in (__bridge NSArray *)kids) {
+    AXUIElementRef c = (__bridge AXUIElementRef)child;
+    NSString *t = [self labelOf:c];
+    if (t.length && [titles containsObject:t]) { found = (AXUIElementRef)CFRetain(c); break; }
+    CFTypeRef sub = NULL;
+    if (AXUIElementCopyAttributeValue(c, kAXChildrenAttribute, &sub) == kAXErrorSuccess && sub) {
+      for (id g in (__bridge NSArray *)sub) {
+        AXUIElementRef gc = (__bridge AXUIElementRef)g;
+        NSString *gt = [self labelOf:gc];
+        if (gt.length && [titles containsObject:gt]) { found = (AXUIElementRef)CFRetain(gc); break; }
+      }
+      CFRelease(sub);
+    }
+    if (found) break;
+  }
+  CFRelease(kids);
+  return found;
+}
+
+- (BOOL)enableBrowserAppleEventsJS {
+  NSRunningApplication *browser = [self chromiumBrowser];
+  BOOL trusted = AXIsProcessTrusted();
+  MILog(@"[MyIsland] enable js: browser=%@ trusted=%d active=%d",
+        browser.localizedName ?: @"-", (int)trusted, (int)browser.isActive);
+  if (!browser || !trusted) return NO;
+  AXUIElementRef app = AXUIElementCreateApplication(browser.processIdentifier);
+  if (!app) return NO;
+  CFTypeRef bar = NULL;
+  BOOL ok = NO;
+  if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) == kAXErrorSuccess && bar) {
+    CFTypeRef allItems = NULL;
+    if (AXUIElementCopyAttributeValue((AXUIElementRef)bar, kAXChildrenAttribute, &allItems) == kAXErrorSuccess && allItems) {
+      NSMutableString *titles = [NSMutableString string];
+      for (id it in (__bridge NSArray *)allItems) {
+        [titles appendFormat:@"%@|", [self labelOf:(__bridge AXUIElementRef)it] ?: @"?"];
+      }
+      MILog(@"[MyIsland] chrome menu bar: %@", titles);
+      CFRelease(allItems);
+    }
+    AXUIElementRef viewItem = [self menuItemUnder:(AXUIElementRef)bar
+                                           titles:@[ @"View", @"视图", @"檢視" ]];
+    if (viewItem) {
+      AXUIElementPerformAction(viewItem, kAXPressAction);   // 展开 View
+      AXUIElementRef devItem = [self menuItemUnder:viewItem
+                                            titles:@[ @"Developer", @"开发者", @"開發人員" ]];
+      if (devItem) {
+        AXUIElementPerformAction(devItem, kAXPressAction);   // 展开 Developer
+        AXUIElementRef jsItem = [self menuItemUnder:devItem
+            titles:@[ @"Allow JavaScript from Apple Events",
+                      @"允许来自 Apple 事件的 JavaScript",
+                      @"允許來自 Apple 事件的 JavaScript" ]];
+        if (jsItem) {
+          CFTypeRef mark = NULL;
+          NSString *markStr = @"<none>";
+          if (AXUIElementCopyAttributeValue(jsItem, CFSTR("AXMenuItemMarkChar"), &mark) == kAXErrorSuccess && mark) {
+            markStr = [NSString stringWithFormat:@"'%@'len=%d",
+                       (__bridge NSString *)mark, (int)[(__bridge NSString *)mark length]];
+            CFRelease(mark);
+          }
+          MILog(@"[MyIsland] js item '%@' mark=%@", [self labelOf:jsItem], markStr);
+          OSStatus pr = AXUIElementPerformAction(jsItem, kAXPressAction);
+          ok = (pr == kAXErrorSuccess);
+          MILog(@"[MyIsland] press js item -> %d", (int)pr);
+          CFRelease(jsItem);
+        }
+        CFRelease(devItem);
+      }
+      CFRelease(viewItem);
+    }
+    CFRelease(bar);
+  }
+  CFRelease(app);
+  return ok;
+}
 
 #pragma mark - Browser player state (AX)
 
@@ -631,7 +894,9 @@ static BOOL MIIsPlayLabel(NSString *s) {
   AXUIElementRef root = AXUIElementCreateApplication(app.processIdentifier);
   if (!root) return NULL;
   // Chromium 默认不构建完整的 AX 树，需要显式请求；这个私有属性是通行做法。
-  AXUIElementSetAttributeValue(root, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  OSStatus st1 = AXUIElementSetAttributeValue(root, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  OSStatus st2 = AXUIElementSetAttributeValue(root, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+  MILog(@"[MyIsland] AX enable set: manual=%d enhanced=%d", (int)st1, (int)st2);
   NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)root];
   int visited = 0;
   AXUIElementRef found = NULL;
@@ -975,6 +1240,14 @@ static BOOL MIIsPlayLabel(NSString *s) {
                                          selector:@selector(layoutPill)
                                              name:NSApplicationDidChangeScreenParametersNotification
                                            object:nil];
+
+  // 先试读一次页面播放状态：JS 开关没打开时 handleBrowserProbeOutput 会自动打开，
+  // 同时首次调用会触发系统对“控制浏览器”的一次性授权。
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+    if (![self chromiumBrowser]) return;
+    [self pollBrowserPlayback];
+  });
 }
 
 @end
