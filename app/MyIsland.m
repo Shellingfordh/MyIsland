@@ -87,6 +87,8 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) BOOL nowPlayingPaused;
 @property(nonatomic, assign) BOOL playbackPlaying;
 @property(nonatomic, assign) NSTimeInterval lastManualToggleAt;
+@property(nonatomic, assign) AXUIElementRef playerToggle;
+@property(nonatomic, strong) NSTimer *playerStateTimer;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -450,13 +452,14 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
-  // 立即翻转：Chrome 暂停后音频流不一定马上关闭，等回调改图标会显得毫无反应。
-  self.playbackPlaying = !self.playbackPlaying;
-  self.lastManualToggleAt = [NSDate timeIntervalSinceReferenceDate];
-  [self updatePlayButton];
-  [self layoutPill];
-  MILog(@"[MyIsland] manual play/pause -> playing=%d", self.playbackPlaying);
-  [self sendMediaCommand:2];
+  if (self.playerToggle && AXUIElementPerformAction(self.playerToggle, kAXPressAction) == kAXErrorSuccess) {
+    MILog(@"[MyIsland] pressed AX player button");
+  } else {
+    [self sendMediaCommand:2];
+  }
+  // 状态以按钮标签为准，稍后回读一次。
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{ [self refreshPlayerState]; });
 }
 
 #pragma mark - Audio output detection (CoreAudio, event driven)
@@ -558,6 +561,18 @@ static void MIPostMediaKey(int key, BOOL down) {
     [self layoutPill];
   }
 
+  if ((self.titleMedia || self.audioActive) && !self.playerStateTimer) {
+    self.playerStateTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES
+                                                              block:^(NSTimer *t) {
+      (void)t;
+      [self refreshPlayerState];
+    }];
+    [self refreshPlayerState];
+  } else if (!(self.titleMedia || self.audioActive) && self.playerStateTimer) {
+    [self.playerStateTimer invalidate];
+    self.playerStateTimer = nil;
+    if (self.playerToggle) { CFRelease(self.playerToggle); self.playerToggle = NULL; }
+  }
   [self.audioGraceTimer invalidate];
   self.audioGraceTimer = nil;
   if (active && !chosen) {
@@ -575,6 +590,97 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 #pragma mark - Diagnostic command file
+
+#pragma mark - Browser player state (AX)
+
+// Chrome keeps its audio stream open while paused, so IsRunningOutput cannot tell
+// play from pause. The player button's accessible label does: it reads "Pause (k)"
+// while playing and "Play (k)" while paused.
+static BOOL MIIsPauseLabel(NSString *s) {
+  if (!s.length) return NO;
+  return [s hasPrefix:@"Pause"] || [s hasPrefix:@"暂停"];
+}
+static BOOL MIIsPlayLabel(NSString *s) {
+  if (!s.length) return NO;
+  return [s hasPrefix:@"Play"] || [s hasPrefix:@"播放"];
+}
+
+- (NSString *)labelOf:(AXUIElementRef)el {
+  for (NSString *attr in @[ (__bridge NSString *)kAXDescriptionAttribute,
+                            (__bridge NSString *)kAXTitleAttribute,
+                            (__bridge NSString *)kAXValueAttribute ]) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, (__bridge CFStringRef)attr, &v) == kAXErrorSuccess && v) {
+      NSString *str = [(__bridge NSString *)v copy];
+      CFRelease(v);
+      if (str.length) return str;
+    }
+  }
+  return nil;
+}
+
+// Bounded breadth-first walk: Chrome's tree is large, so stop early.
+- (AXUIElementRef)findPlayerToggleBFS {
+  NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+  if (!app) return NULL;
+  AXUIElementRef root = AXUIElementCreateApplication(app.processIdentifier);
+  if (!root) return NULL;
+  NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)root];
+  int visited = 0;
+  AXUIElementRef found = NULL;
+  while (queue.count && visited < 1200 && !found) {
+    AXUIElementRef el = (__bridge AXUIElementRef)queue.firstObject;
+    [queue removeObjectAtIndex:0];
+    visited++;
+    NSString *label = [self labelOf:el];
+    if (MIIsPauseLabel(label) || MIIsPlayLabel(label)) {
+      CFTypeRef role = NULL;
+      if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+        BOOL isButton = [(__bridge NSString *)role isEqualToString:(__bridge NSString *)kAXButtonRole];
+        CFRelease(role);
+        if (isButton) { found = (AXUIElementRef)CFRetain(el); break; }
+      }
+    }
+    CFTypeRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+      for (id child in (__bridge NSArray *)kids) [queue addObject:child];
+      CFRelease(kids);
+    }
+  }
+  CFRelease(root);
+  return found;
+}
+
+- (void)refreshPlayerState {
+  if (!(self.titleMedia || self.audioActive) || !AXIsProcessTrusted()) return;
+  if (self.playerToggle) {
+    NSString *label = [self labelOf:self.playerToggle];
+    if (label) {
+      BOOL playing = MIIsPauseLabel(label);
+      if (playing != self.playbackPlaying) {
+        self.playbackPlaying = playing;
+        [self updatePlayButton];
+        [self layoutPill];
+        MILog(@"[MyIsland] player label=%@ -> playing=%d", label, playing);
+      }
+      return;
+    }
+    CFRelease(self.playerToggle);
+    self.playerToggle = NULL;
+  }
+  AXUIElementRef el = [self findPlayerToggleBFS];
+  if (el) {
+    self.playerToggle = el;
+    NSString *label = [self labelOf:el];
+    BOOL playing = MIIsPauseLabel(label);
+    self.playbackPlaying = playing;
+    [self updatePlayButton];
+    [self layoutPill];
+    MILog(@"[MyIsland] found player button label=%@ playing=%d", label, playing);
+  } else {
+    MILog(@"[MyIsland] player button not found");
+  }
+}
 
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
 
