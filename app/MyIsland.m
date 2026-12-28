@@ -86,7 +86,6 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
 @property(nonatomic, assign) BOOL playbackPlaying;
-@property(nonatomic, assign) BOOL userPaused;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -153,7 +152,6 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
   BOOL media = (self.audioActive || self.titleMedia) && !self.notifTimer;
-  if (!media && self.userPaused) self.userPaused = NO;
 
   NSSize textSize = self.label.attributedStringValue.size;
   CGFloat textW = ceil(textSize.width) + 10.0;   // NSTextField inner insets
@@ -373,8 +371,47 @@ static void MIPostMediaKey(int key, BOOL down) {
   CGEventPost(kCGHIDEventTap, event.CGEvent);
 }
 
+// 浏览器媒体页面（尤其 YouTube）对普通字符快捷键有响应，且不依赖系统的
+// Now Playing 路由；作为媒体键无效时的兜底。
+- (void)postYouTubeKey:(NSString *)chars shift:(BOOL)shift {
+  CGEventFlags flags = shift ? kCGEventFlagMaskShift : 0;
+  for (NSUInteger i = 0; i < chars.length; i++) {
+    unichar c = [chars characterAtIndex:i];
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+    CGEventKeyboardSetUnicodeString(down, 1, &c);
+    CGEventSetFlags(down, flags);
+    CGEventPost(kCGHIDEventTap, down);
+    CFRelease(down);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+    CGEventKeyboardSetUnicodeString(up, 1, &c);
+    CGEventSetFlags(up, flags);
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(up);
+  }
+  MILog(@"[MyIsland] posted key '%@' shift=%d", chars, shift);
+}
+
+- (BOOL)frontAppIsBrowser {
+  NSString *bid = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier ?: @"";
+  for (NSString *b in @[ @"com.google.Chrome", @"com.apple.Safari", @"com.microsoft.edgemac",
+                         @"org.mozilla.firefox", @"com.brave.Browser", @"com.google.Chrome.canary" ]) {
+    if ([bid isEqualToString:b]) return YES;
+  }
+  return NO;
+}
+
 - (void)sendMediaCommand:(int)command {
   int key = (command == 2) ? 16 : (command == 4) ? 17 : 18;
+
+  // 浏览器（尤其 YouTube）不吃系统媒体键——系统媒体路由里看不到 Chrome 的会话。
+  // 页面快捷键才是可靠通道：k 播放/暂停，Shift+N 下一个，Shift+P 上一个。
+  if ([self frontAppIsBrowser] && self.titleMedia && AXIsProcessTrusted()) {
+    if (command == 2) [self postYouTubeKey:@"k" shift:NO];
+    else if (command == 4) [self postYouTubeKey:@"n" shift:YES];
+    else [self postYouTubeKey:@"p" shift:YES];
+    MILog(@"[MyIsland] browser shortcut sent for command %d", command);
+    return;
+  }
   // Hardware media keys work with every player (Chrome included) but require
   // Accessibility trust; fall back to MediaRemote when that grant is missing.
   if (AXIsProcessTrusted()) {
@@ -398,9 +435,8 @@ static void MIPostMediaKey(int key, BOOL down) {
 - (void)transportNext:(id)sender { (void)sender; MILog(@"[MyIsland] next pressed"); [self sendMediaCommand:4]; }
 
 - (void)updatePlayButton {
-  BOOL playing = (self.audioActive || self.titleMedia) && !self.userPaused;
-  self.playbackPlaying = playing;
-  NSString *symbol = playing ? @"pause.fill" : @"play.fill";
+  // 系统媒体键的语义：正在出声 -> 显示暂停图标；没有出声 -> 显示播放图标。
+  NSString *symbol = self.playbackPlaying ? @"pause.fill" : @"play.fill";
   NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
   img = [img imageWithSymbolConfiguration:
              [NSImageSymbolConfiguration configurationWithPointSize:13
@@ -413,11 +449,7 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)transportPlayPause:(id)sender {
   (void)sender;
-  self.userPaused = !self.userPaused;
-  MILog(@"[MyIsland] user toggled play/pause -> userPaused=%d", self.userPaused);
-  [self updatePlayButton];
-  [self layoutPill];
-  [self sendMediaCommand:2];   // kMRTogglePlayPause
+  [self sendMediaCommand:2];   // 图标由真实输出状态驱动，不做乐观翻转
 }
 
 #pragma mark - Audio output detection (CoreAudio, event driven)
@@ -531,6 +563,8 @@ static void MIPostMediaKey(int key, BOOL down) {
   }
   [self refreshContent];
 }
+
+#pragma mark - Diagnostic command file
 
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
 
@@ -805,12 +839,6 @@ static void MIPostMediaKey(int key, BOOL down) {
   [self startNotificationWatch];
   [self startNowPlaying];
   [self startAudioMonitor];
-  [self removeLegacyLaunchAgent];
-  MILog(@"[MyIsland] AX trusted=%d", AXIsProcessTrusted());
-  if (@available(macOS 13.0, *)) {
-    MILog(@"[MyIsland] login item status=%ld", (long)SMAppService.mainAppService.status);
-  }
-
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self
          selector:@selector(updateFrontApp:)
