@@ -1,13 +1,16 @@
 // MyIsland — native Dynamic Island pill + real menu bar status item.
-// Single window, exactly pill-sized: never swallows clicks meant for the menu bar.
-// Text and icon are ONE centred attributed string, so nothing is nudged in px apart.
+// Event driven only: no timers polling the UI. Notifications arrive through a
+// vnode watch on the notifier's state file; the menu is localized to the system language.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <fcntl.h>
 
 static const CGFloat kPillHeight = 32.0;
 static const CGFloat kPillMaxWidth = 380.0;
 static const CGFloat kPillMinWidth = 96.0;
 static const CGFloat kPillHPadding = 18.0;
+static NSString *const kAgentLabel = @"com.myisland.app";
+static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
 
 @interface MIPillPanel : NSPanel
 @end
@@ -21,9 +24,24 @@ static const CGFloat kPillHPadding = 18.0;
 @property(nonatomic, strong) MIPillPanel *pill;
 @property(nonatomic, strong) NSTextField *label;
 @property(nonatomic, strong) CAGradientLayer *rim;
+@property(nonatomic, strong) NSMenuItem *loginItem;
+@property(nonatomic, copy) NSString *lastNotifID;
+@property(nonatomic, strong) NSTimer *notifTimer;
+@property(nonatomic, strong) dispatch_source_t dirWatch;
+@property(nonatomic, strong) NSMenu *sharedMenu;
 @end
 
 @implementation MIAppDelegate
+
+#pragma mark - Localization
+
+- (BOOL)isChinese {
+  NSString *lang = NSLocale.preferredLanguages.firstObject ?: @"en";
+  return [lang hasPrefix:@"zh"];
+}
+- (NSString *)textZh:(NSString *)zh en:(NSString *)en {
+  return [self isChinese] ? zh : en;
+}
 
 #pragma mark - Geometry
 
@@ -34,10 +52,8 @@ static const CGFloat kPillHPadding = 18.0;
   return inset > 1.0 ? inset : 24.0;
 }
 
-- (NSAttributedString *)pillContentForApp:(NSRunningApplication *)app {
+- (NSAttributedString *)contentWithIcon:(NSImage *)icon title:(NSString *)title {
   NSMutableAttributedString *out = [NSMutableAttributedString new];
-
-  NSImage *icon = app.icon;
   if (icon) {
     NSTextAttachment *attachment = [NSTextAttachment new];
     attachment.image = icon;
@@ -45,14 +61,11 @@ static const CGFloat kPillHPadding = 18.0;
     [out appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
     [out appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
   }
-
-  NSString *name = app.localizedName ?: @"MyIsland";
   [out appendAttributedString:[[NSAttributedString alloc]
-      initWithString:name
+      initWithString:title
           attributes:@{NSFontAttributeName : [NSFont systemFontOfSize:13.0
                                                           weight:NSFontWeightMedium],
                        NSForegroundColorAttributeName : NSColor.whiteColor}]];
-
   NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
   style.alignment = NSTextAlignmentCenter;
   style.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -67,8 +80,7 @@ static const CGFloat kPillHPadding = 18.0;
   CGFloat mb = [self menuBarHeightForScreen:screen];
 
   CGFloat contentWidth = ceil(self.label.attributedStringValue.size.width);
-  CGFloat width = contentWidth + 2.0 * kPillHPadding;
-  width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
+  CGFloat width = MAX(kPillMinWidth, MIN(kPillMaxWidth, contentWidth + 2.0 * kPillHPadding));
 
   NSRect f = NSMakeRect(0, 0, width, kPillHeight);
   f.origin.x = round(NSMidX(screen.frame) - width / 2.0);
@@ -86,9 +98,138 @@ static const CGFloat kPillHPadding = 18.0;
 
 - (void)updateFrontApp:(NSNotification *)note {
   (void)note;
+  if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-  self.label.attributedStringValue = [self pillContentForApp:app];
+  self.label.attributedStringValue =
+      [self contentWithIcon:app.icon title:app.localizedName ?: @"MyIsland"];
   [self layoutPill];
+}
+
+#pragma mark - Notifications (state file written by plugins/notifier.sh)
+
+- (void)showLatestNotification {
+  NSData *data = [NSData dataWithContentsOfFile:[kNotifFile stringByExpandingTildeInPath]];
+  if (!data) return;
+  NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  NSString *recID = [obj[@"id"] description];
+  NSString *title = obj[@"title"];
+  if (!recID.length || !title.length || [recID isEqualToString:self.lastNotifID]) return;
+  self.lastNotifID = recID;
+
+  NSLog(@"[MyIsland] notification %@", title);
+  [self.notifTimer invalidate];
+  self.label.attributedStringValue = [self contentWithIcon:nil title:[@"🔔 " stringByAppendingString:title]];
+  [self layoutPill];
+
+  __weak typeof(self) weakSelf = self;
+  self.notifTimer = [NSTimer scheduledTimerWithTimeInterval:6.0 repeats:NO block:^(NSTimer *t) {
+    (void)t;
+    weakSelf.notifTimer = nil;
+    [weakSelf updateFrontApp:nil];
+  }];
+}
+
+- (void)startNotificationWatch {
+  NSString *dir = [[kNotifFile stringByExpandingTildeInPath] stringByDeletingLastPathComponent];
+  int fd = open(dir.fileSystemRepresentation, O_EVTONLY);
+  if (fd < 0) return;
+  // Watch the directory, not the file: the notifier replaces it atomically.
+  self.dirWatch = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd, DISPATCH_VNODE_WRITE,
+                                         dispatch_get_main_queue());
+  __weak typeof(self) weakSelf = self;
+  dispatch_source_set_event_handler(self.dirWatch, ^{
+    [weakSelf showLatestNotification];
+  });
+  dispatch_resume(self.dirWatch);
+}
+
+#pragma mark - Launch at Login
+
+- (NSString *)agentPlistPath {
+  return [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist",
+                                    NSHomeDirectory(), kAgentLabel];
+}
+
+- (NSString *)runLaunchctl:(NSArray<NSString *> *)args {
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/bin/launchctl";
+  task.arguments = args;
+  NSPipe *pipe = [NSPipe pipe];
+  task.standardOutput = pipe;
+  task.standardError = pipe;
+  @try {
+    [task launch];
+    [task waitUntilExit];
+  } @catch (NSException *e) {
+    return @"";
+  }
+  NSData *out = [[pipe fileHandleForReading] readDataToEndOfFile];
+  return [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+- (BOOL)launchAtLoginEnabled {
+  if (![NSFileManager.defaultManager fileExistsAtPath:[self agentPlistPath]]) return NO;
+  NSString *disabled = [self runLaunchctl:@[ @"print-disabled", [NSString stringWithFormat:@"gui/%d", getuid()] ]];
+  return ![disabled containsString:[NSString stringWithFormat:@"\"%@\" => disabled", kAgentLabel]];
+}
+
+- (void)writeAgentPlist {
+  NSString *exe = NSBundle.mainBundle.executablePath;
+  NSString *plist = [NSString stringWithFormat:
+      @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+       "<plist version=\"1.0\"><dict>"
+       "<key>Label</key><string>%@</string>"
+       "<key>ProgramArguments</key><array><string>%@</string></array>"
+       "<key>RunAtLoad</key><true/><key>KeepAlive</key><false/>"
+       "<key>StandardOutPath</key><string>/tmp/myisland-app.log</string>"
+       "<key>StandardErrorPath</key><string>/tmp/myisland-app.log</string>"
+       "</dict></plist>\n", kAgentLabel, exe];
+  [plist writeToFile:[self agentPlistPath] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+- (void)toggleLaunchAtLogin:(id)sender {
+  (void)sender;
+  NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
+  if ([self launchAtLoginEnabled]) {
+    [self runLaunchctl:@[ @"bootout", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
+    [self runLaunchctl:@[ @"disable", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
+  } else {
+    [self writeAgentPlist];
+    [self runLaunchctl:@[ @"enable", [NSString stringWithFormat:@"%@/%@", domain, kAgentLabel] ]];
+    [self runLaunchctl:@[ @"bootstrap", domain, [self agentPlistPath] ]];
+  }
+  [self refreshLoginState];
+}
+
+- (void)refreshLoginState {
+  self.loginItem.state = [self launchAtLoginEnabled] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+#pragma mark - Menu
+
+- (NSMenu *)islandMenu {
+  NSMenu *menu = [NSMenu new];
+  self.loginItem = [[NSMenuItem alloc]
+      initWithTitle:[self textZh:@"开机启动" en:@"Launch at Login"]
+             action:@selector(toggleLaunchAtLogin:)
+      keyEquivalent:@""];
+  self.loginItem.target = self;
+  [menu addItem:self.loginItem];
+  [menu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *quit = [[NSMenuItem alloc]
+      initWithTitle:[self textZh:@"退出 MyIsland" en:@"Quit MyIsland"]
+             action:@selector(quitMyIsland:)
+      keyEquivalent:@""];
+  quit.target = self;
+  [menu addItem:quit];
+  [self refreshLoginState];
+  return menu;
+}
+
+- (void)quitMyIsland:(id)sender {
+  (void)sender;
+  [NSApp terminate:nil];
 }
 
 #pragma mark - Menu bar icon: the real product logo from the release bundle
@@ -103,10 +244,8 @@ static const CGFloat kPillHPadding = 18.0;
 
   // The source PNG ships with a white margin around the rounded square.
   // Crop to the artwork and clip to its rounded shape: no white edges in the bar.
-  CGFloat side = MIN(src.size.width, src.size.height);
   NSRect crop = NSInsetRect(NSMakeRect(0, 0, src.size.width, src.size.height),
                             src.size.width * 0.145, src.size.height * 0.145);
-  (void)side;
   NSImage *icon = [NSImage imageWithSize:NSMakeSize(18, 18)
                                  flipped:NO
                           drawingHandler:^BOOL(NSRect dst) {
@@ -130,24 +269,7 @@ static const CGFloat kPillHPadding = 18.0;
     self.statusItem.button.title = @"MyIsland";
   }
   self.statusItem.button.toolTip = @"MyIsland";
-  self.statusItem.menu = [self islandMenu];
-}
-
-- (NSMenu *)islandMenu {
-  NSString *lang = NSLocale.preferredLanguages.firstObject ?: @"en";
-  NSString *title = [lang hasPrefix:@"zh"] ? @"退出 MyIsland" : @"Quit MyIsland";
-  NSMenu *menu = [NSMenu new];
-  NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:title
-                                                action:@selector(quitMyIsland:)
-                                         keyEquivalent:@""];
-  quit.target = self;
-  [menu addItem:quit];
-  return menu;
-}
-
-- (void)quitMyIsland:(id)sender {
-  (void)sender;
-  [NSApp terminate:nil];
+  self.statusItem.menu = self.sharedMenu;
 }
 
 #pragma mark - Pill
@@ -167,7 +289,7 @@ static const CGFloat kPillHPadding = 18.0;
   self.pill.collectionBehavior =
       NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
       NSWindowCollectionBehaviorFullScreenAuxiliary;
-  self.pill.menu = [self islandMenu];
+  self.pill.menu = self.sharedMenu;
 
   NSView *content = self.pill.contentView;
   content.wantsLayer = YES;
@@ -218,9 +340,11 @@ static const CGFloat kPillHPadding = 18.0;
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
   (void)note;
+  self.sharedMenu = [self islandMenu];
   [self buildPill];
   [self buildStatusItem];
   [self updateFrontApp:nil];
+  [self startNotificationWatch];
 
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self

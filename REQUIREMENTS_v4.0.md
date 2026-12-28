@@ -14,7 +14,8 @@
 ## 当前功能
 - 显示当前前台 App 的图标与名称，随 `NSWorkspaceDidActivateApplicationNotification` 更新。
 - `NSVisualEffectView` 玻璃材质 + 品牌渐变 1px 描边。
-- 菜单栏图标与胶囊右键均提供「退出 MyIsland」。
+- 菜单栏图标与胶囊右键均提供「退出 MyIsland」，以及带勾选状态的「开机启动」（中英文随系统语言）。
+- 新通知在胶囊上展示 6 秒后自动还原；notifier 通过 kqueue 监听通知库文件变化触发，不做周期轮询。
 
 ## 明确不做
 - 不再加载 `sketchybarrc` 与 `plugins/` 下的旧实现（保留作迁移参考）。
@@ -23,7 +24,6 @@
 ## 待迁移（旧版能力，接原生实现后再开放）
 - 音量/亮度 OSD、滚轮手势。
 - Context Cards、Hotness、Drop Box。
-- 通知在胶囊上的展示（当前仅保留 notifier LaunchAgent）。
 
 ## 验收
 1. `./scripts/install.sh` 一次装完，`./scripts/doctor.sh` 全绿。

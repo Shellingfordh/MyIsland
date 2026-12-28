@@ -75,7 +75,11 @@ cd MyIsland
 ## 操作 / Controls
 
 - **胶囊**：显示当前前台 App 的图标与名称，随切换即时更新。
-- **菜单栏 MyIsland 图标 / 胶囊右键**：「退出 MyIsland」——停止胶囊、菜单栏图标与通知监听，并取消开机自启；重新运行 `./scripts/install.sh` 即可恢复。
+- **通知**：新通知到达时胶囊显示「🔔 标题：正文」，6 秒后自动还原为前台 App。整条链路是文件事件驱动，没有轮询。
+- **菜单栏 MyIsland 图标 / 胶囊右键**：
+  - 「开机启动 / Launch at Login」：带勾选状态，关闭后下次登录不再自启（不影响当前运行）。
+  - 「退出 MyIsland / Quit MyIsland」：停止胶囊、菜单栏图标与通知监听，并取消开机自启；重新运行 `./scripts/install.sh` 恢复。
+  - 菜单文字跟随系统语言（中文 / English）。
 - **卸载**：`./scripts/uninstall.sh`。
 
 ---
