@@ -50,6 +50,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSImageView *artView;
 @property(nonatomic, strong) NSButton *prevBtn, *playBtn, *nextBtn;
 @property(nonatomic, strong) NSMenuItem *loginItem;
+@property(nonatomic, strong) NSMenuItem *mediaItem;
 @property(nonatomic, copy) NSString *lastNotifID;
 @property(nonatomic, strong) NSTimer *notifTimer;
 @property(nonatomic, strong) dispatch_source_t dirWatch;
@@ -427,6 +428,17 @@ static void MIPostMediaKey(int key, BOOL down) {
       keyEquivalent:@""];
   ax.target = self;
   [menu addItem:ax];
+
+  // Manual entry (spec §4.3): the only way to reveal media controls when the
+  // system will not tell us what is playing. Never triggered by pill clicks.
+  self.mediaItem = [[NSMenuItem alloc]
+      initWithTitle:[self textZh:@"媒体控制" en:@"Media Controls"]
+             action:@selector(toggleControlsFromMenu:)
+      keyEquivalent:@""];
+  self.mediaItem.target = self;
+  self.mediaItem.state = NSControlStateValueOff;
+  [menu addItem:self.mediaItem];
+
   [menu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem *quit = [[NSMenuItem alloc]
@@ -439,13 +451,12 @@ static void MIPostMediaKey(int key, BOOL down) {
   return menu;
 }
 
-- (void)toggleControls:(NSClickGestureRecognizer *)gr {
-  NSPoint p = [gr locationInView:self.pill.contentView];
-  for (NSButton *b in @[ self.prevBtn, self.playBtn, self.nextBtn ]) {
-    if (!b.hidden && NSPointInRect(p, b.frame)) return;  // let the button handle it
-  }
+// Manual entry only: media controls must never appear from clicking the pill
+// while it is showing an ordinary app (REQUIREMENTS_v5.0 §3 状态机).
+- (void)toggleControlsFromMenu:(id)sender {
   self.forceControls = !self.forceControls;
-  MILog(@"[MyIsland] controls expanded=%d", self.forceControls);
+  self.mediaItem.state = self.forceControls ? NSControlStateValueOn : NSControlStateValueOff;
+  MILog(@"[MyIsland] menu media controls=%d", self.forceControls);
   [self refreshContent];
 }
 
@@ -579,9 +590,8 @@ static void MIPostMediaKey(int key, BOOL down) {
   [content addSubview:self.playBtn];
   [content addSubview:self.nextBtn];
 
-  NSClickGestureRecognizer *click =
-      [[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(toggleControls:)];
-  [content addGestureRecognizer:click];
+  // No click gesture: clicking an ordinary-app pill must do nothing
+  // (REQUIREMENTS_v5.0 §3 / §8). Media controls only via the menu.
   [self.pill orderFrontRegardless];
 }
 
