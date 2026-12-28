@@ -67,6 +67,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, copy) NSString *nowPlayingText;
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL audioActive;
+@property(nonatomic, assign) BOOL titleMedia;
 @property(nonatomic, assign) pid_t audioPID;
 @property(nonatomic, strong) NSTimer *audioGraceTimer;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *watchedAudioObjects;
@@ -139,7 +140,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   // Media layout whenever audio is actually playing. Controls are shown only
   // when the user expanded them (or the menu switch is on), so switching apps
   // keeps a compact badge that is still one click away from full control.
-  BOOL media = self.audioActive && !self.notifTimer;
+  BOOL media = (self.audioActive || self.titleMedia) && !self.notifTimer;
   BOOL showControls = media;  // 有音频输出就直接给控制，不需要点击
 
   NSSize textSize = self.label.attributedStringValue.size;
@@ -201,12 +202,16 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 - (void)refreshContent {
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-  if (self.audioActive) {
-    // Media bead: source app icon + track title when available, else its name.
-    NSRunningApplication *src =
-        self.audioPID > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID] : nil;
+  if (self.audioActive || self.titleMedia) {
+    // Media bead: source icon + title. System Now Playing is unavailable on this
+    // macOS, so fall back to the page/window title (YouTube etc. put the track
+    // name there) and finally to the source app name.
+    NSRunningApplication *src = self.audioPID > 0
+        ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID]
+        : front;
     NSString *title = self.nowPlayingText.length ? self.nowPlayingText
-                                                 : (src.localizedName ?: front.localizedName ?: @"Playing");
+                    : (self.windowTitle.length ? self.windowTitle
+                                               : (src.localizedName ?: @"Playing"));
     self.label.attributedStringValue =
         [self contentWithIcon:(src ?: front).icon
                         title:[@"🎵 " stringByAppendingString:title]];
@@ -219,12 +224,33 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [self layoutPill];
 }
 
+// System Now Playing is gated on this macOS, and audio output misses muted or
+// paused media. A media page title is a stable signal that costs nothing.
+- (BOOL)titleLooksLikeMedia:(NSString *)title {
+  if (!title.length) return NO;
+  static NSArray<NSString *> *patterns;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    patterns = @[ @"youtube", @"哔哩哔哩", @"bilibili", @"netflix", @"spotify",
+                  @"爱奇艺", @"腾讯视频", @"优酷", @"网易云音乐", @"qq音乐",
+                  @"apple music", @"soundcloud", @"twitch", @"抖音", @"西瓜视频" ];
+  });
+  NSString *lower = title.lowercaseString;
+  for (NSString *p in patterns) if ([lower containsString:p]) return YES;
+  return NO;
+}
+
 - (void)updateWindowTitle {
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
   NSString *title = [self focusedWindowTitleForApp:app];
   if ([title isEqualToString:app.localizedName]) title = nil;  // no extra info
   if (![title isEqualToString:self.windowTitle]) MILog(@"[MyIsland] windowTitle=%@", title);
   self.windowTitle = title;
+  BOOL byTitle = [self titleLooksLikeMedia:title];
+  if (byTitle != self.titleMedia) {
+    MILog(@"[MyIsland] media page title=%d", byTitle);
+    self.titleMedia = byTitle;
+  }
   [self refreshContent];
 }
 

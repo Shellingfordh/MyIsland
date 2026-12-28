@@ -63,6 +63,14 @@ CTRL（2 秒） > NOTIF（6 秒） > PLAY（按第 4 节规则） > FOCUS > IDLE
   `kAudioProcessPropertyIsRunningOutput` 判断该进程是否正在输出声音。
 - 实测证据：`afplay` 播放期间对应 pid 的 `IsRunningOutput = 1`，停止后为 `0`，进程数 23 稳定可读。
 - 该通道只回答"谁在发声"，不提供曲名；曲名仍尝试 MediaRemote，取不到则用来源 App 名。
+- **系统性限制（已实测）**：Chrome 播放 YouTube 时，`MRMediaRemoteGetNowPlayingInfo` 返回空、
+  `isPlaying=0`、`info_keys=0`；声明 `com.apple.mediaremote.read` 后仍然为空。
+  因此"用系统 Now Playing 判断"在当前系统不可实现，只能作为曲名补充来源。
+- **第二通道（已实现）**：前台窗口标题命中媒体站点特征（youtube / bilibili / 哔哩哔哩 /
+  netflix / spotify / 爱奇艺 / 腾讯视频 / 优酷 / 网易云音乐 / qq音乐 / apple music /
+  soundcloud / twitch / 抖音 / 西瓜视频）即视为媒体态。该通道不依赖声音，静音与暂停同样成立，
+  且标题本身就是用户可读的曲名/视频名。
+- 媒体态 = 音频输出 **或** 媒体页标题；任一成立即显示控制。
 - 监听方式为 `AudioObjectAddPropertyListenerBlock`（进程列表 + 每个进程的输出状态），**事件驱动，不轮询**。
 
 ### 4.3 音乐与视频同时存在（已确认：完全跟随系统 Now Playing）
