@@ -5,6 +5,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <fcntl.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <dlfcn.h>
 
 static const CGFloat kPillHeight = 32.0;
 static const CGFloat kPillMaxWidth = 380.0;
@@ -48,7 +50,24 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
 @property(nonatomic, strong) NSTimer *notifTimer;
 @property(nonatomic, strong) dispatch_source_t dirWatch;
 @property(nonatomic, strong) NSMenu *sharedMenu;
+@property(nonatomic, copy) NSString *windowTitle;
+@property(nonatomic, copy) NSString *nowPlayingText;
+@property(nonatomic, assign) BOOL nowPlayingActive;
+@property(nonatomic, assign) AXObserverRef axObserver;
+@property(nonatomic, assign) pid_t observedPID;
+@property(nonatomic, assign) void *mrHandle;
+@property(nonatomic, assign) void *mrGetInfo;
+- (void)updateWindowTitle;
+- (void)observeFrontApp;
+- (void)refreshContent;
 @end
+
+static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
+                         CFStringRef notification, void *refcon) {
+  (void)observer; (void)element; (void)notification;
+  MIAppDelegate *self = (__bridge MIAppDelegate *)refcon;
+  dispatch_async(dispatch_get_main_queue(), ^{ [self updateWindowTitle]; });
+}
 
 @implementation MIAppDelegate
 
@@ -115,13 +134,116 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
         NSMidY(f), NSMaxY(screen.frame) - mb);
 }
 
-- (void)updateFrontApp:(NSNotification *)note {
-  (void)note;
+// Priority: notification > Now Playing > focused window (web page) title > app name.
+- (void)refreshContent {
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-  self.label.attributedStringValue =
-      [self contentWithIcon:app.icon title:app.localizedName ?: @"MyIsland"];
+  NSString *title;
+  if (self.nowPlayingActive && self.nowPlayingText.length) {
+    title = [@"🎵 " stringByAppendingString:self.nowPlayingText];
+  } else if (self.windowTitle.length) {
+    title = self.windowTitle;
+  } else {
+    title = app.localizedName ?: @"MyIsland";
+  }
+  self.label.attributedStringValue = [self contentWithIcon:app.icon title:title];
   [self layoutPill];
+}
+
+- (void)updateWindowTitle {
+  NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+  NSString *title = [self focusedWindowTitleForApp:app];
+  if ([title isEqualToString:app.localizedName]) title = nil;  // no extra info
+  if (![title isEqualToString:self.windowTitle]) MILog(@"[MyIsland] windowTitle=%@", title);
+  self.windowTitle = title;
+  [self refreshContent];
+}
+
+- (void)updateFrontApp:(NSNotification *)note {
+  (void)note;
+  [self observeFrontApp];
+  [self updateWindowTitle];
+}
+
+#pragma mark - Accessibility (window / web page titles)
+
+- (NSString *)focusedWindowTitleForApp:(NSRunningApplication *)app {
+  if (!app || !AXIsProcessTrusted()) return nil;
+  AXUIElementRef appEl = AXUIElementCreateApplication(app.processIdentifier);
+  if (!appEl) return nil;
+  CFTypeRef win = NULL;
+  NSString *result = nil;
+  if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &win) == kAXErrorSuccess && win) {
+    CFTypeRef value = NULL;
+    if (AXUIElementCopyAttributeValue((AXUIElementRef)win, kAXTitleAttribute, &value) == kAXErrorSuccess && value) {
+      result = [(__bridge NSString *)value copy];
+    }
+    if (value) CFRelease(value);
+    CFRelease(win);
+  }
+  CFRelease(appEl);
+  return result;
+}
+
+- (void)observeFrontApp {
+  if (!AXIsProcessTrusted()) {
+    // Ask once; without this the pill can only show app names.
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
+      (__bridge id)kAXTrustedCheckOptionPrompt : @YES
+    });
+    return;
+  }
+  NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+  if (!app || app.processIdentifier == self.observedPID) return;
+
+  if (self.axObserver) {
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(self.axObserver), kCFRunLoopDefaultMode);
+    CFRelease(self.axObserver);
+    self.axObserver = NULL;
+  }
+  self.observedPID = app.processIdentifier;
+
+  AXObserverRef observer = NULL;
+  if (AXObserverCreate(app.processIdentifier, MIAxCallback, &observer) != kAXErrorSuccess) return;
+  AXUIElementRef appEl = AXUIElementCreateApplication(app.processIdentifier);
+  AXObserverAddNotification(observer, appEl, kAXFocusedWindowChangedNotification, (__bridge void *)self);
+  AXObserverAddNotification(observer, appEl, kAXTitleChangedNotification, (__bridge void *)self);
+  CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
+  CFRelease(appEl);
+  self.axObserver = observer;
+}
+
+#pragma mark - Now Playing (MediaRemote)
+
+- (void)startNowPlaying {
+  self.mrHandle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+  if (!self.mrHandle) { MILog(@"[MyIsland] MediaRemote unavailable"); return; }
+  self.mrGetInfo = dlsym(self.mrHandle, "MRMediaRemoteGetNowPlayingInfo");
+  void (*reg)(dispatch_queue_t) = dlsym(self.mrHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
+  if (!self.mrGetInfo || !reg) { MILog(@"[MyIsland] MediaRemote symbols missing"); return; }
+  reg(dispatch_get_main_queue());
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(fetchNowPlaying)
+                                             name:@"kMRMediaRemoteNowPlayingInfoDidChangeNotification"
+                                           object:nil];
+  [self fetchNowPlaying];
+}
+
+- (void)fetchNowPlaying {
+  if (!self.mrGetInfo) return;
+  void (*getInfo)(dispatch_queue_t, void (^)(CFDictionaryRef)) = self.mrGetInfo;
+  getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
+    NSDictionary *dict = (__bridge NSDictionary *)info;
+    NSString *title = dict[@"kMRMediaRemoteNowPlayingInfoTitle"];
+    NSString *artist = dict[@"kMRMediaRemoteNowPlayingInfoArtist"];
+    double rate = [dict[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+    self.nowPlayingActive = rate > 0.01 && title.length > 0;
+    self.nowPlayingText = (artist.length && title.length)
+        ? [NSString stringWithFormat:@"%@ — %@", artist, title]
+        : title;
+    if (title.length) MILog(@"[MyIsland] nowPlaying rate=%.2f %@ — %@", rate, artist, title);
+    [self refreshContent];
+  });
 }
 
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
@@ -347,6 +469,7 @@ static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.
   [self buildStatusItem];
   [self updateFrontApp:nil];
   [self startNotificationWatch];
+  [self startNowPlaying];
   [self removeLegacyLaunchAgent];
   if (@available(macOS 13.0, *)) {
     MILog(@"[MyIsland] login item status=%ld", (long)SMAppService.mainAppService.status);

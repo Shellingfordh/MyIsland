@@ -75,7 +75,8 @@ cd MyIsland
 ## 操作 / Controls
 
 - **胶囊**：显示当前前台 App 的图标与名称，随切换即时更新。
-- **通知**：新通知到达时胶囊显示「🔔 标题：正文」，6 秒后自动还原为前台 App。整条链路是文件事件驱动，没有轮询。
+- **显示内容优先级**：通知（6 秒）> 正在播放（🎵 艺人 — 曲名，走 MediaRemote）> 当前窗口 / 网页标题（走 Accessibility，随标签页切换即时更新）> 前台 App 名。
+- **通知**：整条链路是文件事件驱动，没有轮询。
 - **菜单栏 MyIsland 图标 / 胶囊右键**：
   - 「开机启动 / Launch at Login」：走 `SMAppService`，勾选状态与「系统设置 → 通用 → 登录项与后台项目」完全一致；默认不勾选，需要时自己打开。
   - 「退出 MyIsland / Quit MyIsland」：只退出当前进程，不改动开机启动设置（与系统其他 App 行为一致）。
@@ -95,7 +96,11 @@ cd MyIsland
 
 ## 隐私与安全 / Privacy & Safety
 
-只读取前台 App 信息（`NSWorkspace.frontmostApplication`）与屏幕几何，不联网、不读取用户文件、不做任何隐式自动化。
+读取前台 App 信息、当前窗口标题（需辅助功能权限）、系统正在播放信息（MediaRemote）与屏幕几何，不联网、不读取用户文件内容、不做任何隐式自动化。
+
+**需要的权限**：
+- 辅助功能（Accessibility）：读取窗口 / 网页标题。首次运行会弹窗请求，或在「系统设置 → 隐私与安全性 → 辅助功能」里打开 MyIsland。不给权限则只显示 App 名。
+- 完全磁盘访问（仅 notifier）：读取系统通知数据库。
 
 Reads only the frontmost app and screen geometry. No network access, no user files, no implicit automation.
 

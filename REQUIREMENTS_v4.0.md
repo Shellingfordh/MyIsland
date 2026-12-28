@@ -16,6 +16,7 @@
 - `NSVisualEffectView` 玻璃材质 + 品牌渐变 1px 描边。
 - 菜单栏图标与胶囊右键均提供「退出 MyIsland」，以及带勾选状态的「开机启动」（中英文随系统语言），状态取自 SMAppService。
 - 新通知在胶囊上展示 6 秒后自动还原；notifier 通过 kqueue 监听通知库文件变化触发，不做周期轮询。
+- 正在播放信息（MediaRemote 事件）与当前窗口/网页标题（AXObserver 事件）可上屏，两者均为事件驱动；无辅助功能权限时优雅降级为 App 名。
 
 ## 明确不做
 - 不再加载 `sketchybarrc` 与 `plugins/` 下的旧实现（保留作迁移参考）。
