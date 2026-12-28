@@ -50,9 +50,20 @@ CTRL（2 秒） > NOTIF（6 秒） > PLAY（按第 4 节规则） > FOCUS > IDLE
 - 显示来源 App 图标，避免和"纯网页标题"混淆。
 
 ### 4.2 音乐在后台播放，用户打开/切换到其他应用
-- **不切回 `App`**，进入 `MediaCompact`：保留曲名与来源图标，但**收起控制按钮**，减少对当前工作的干扰。
-- 用户在 `MediaCompact` 下单击 → `MediaExpanded`，可以再控制；再单击收回。
+- **必须继续显示媒体态，且必须仍然可控制**。用户切走应用不代表放弃控制权。
+- 形态为 `MediaExpanded`：来源 App 图标 + 曲名（取不到则 App 名）+ 三个控制按钮，切换应用不打断控制。
+- **不设任何点击交互**：只要检测到音频输出，胶囊直接显示 ⏮ ⏯ ⏭。
+  `App` 态无控制条，`Media` 态直接带控制，不存在"点击展开"这一步。
+- 结论：胶囊本身不响应点击；只有三个控制按钮响应点击。
 - 若用户**连续两次切换前台 App 且都未操作胶囊**（说明注意力已离开音乐），允许进一步降级为 `App`，并在菜单里保留「返回正在播放」。此条为可选，默认关闭。
+
+### 4.2.1 播放检测通道（已通过 Spike 验证）
+- `MRMediaRemoteGetNowPlayingInfo` 在本机（macOS 26）恒返回空，不能作为检测依据。
+- **采用 CoreAudio 的按进程音频对象**：`kAudioHardwarePropertyProcessObjectList` 取进程列表，
+  `kAudioProcessPropertyIsRunningOutput` 判断该进程是否正在输出声音。
+- 实测证据：`afplay` 播放期间对应 pid 的 `IsRunningOutput = 1`，停止后为 `0`，进程数 23 稳定可读。
+- 该通道只回答"谁在发声"，不提供曲名；曲名仍尝试 MediaRemote，取不到则用来源 App 名。
+- 监听方式为 `AudioObjectAddPropertyListenerBlock`（进程列表 + 每个进程的输出状态），**事件驱动，不轮询**。
 
 ### 4.3 音乐与视频同时存在（已确认：完全跟随系统 Now Playing）
 - **不自建多音源裁决**。系统当前 Now Playing 会话是谁，胶囊就显示谁；
@@ -112,10 +123,14 @@ CTRL（2 秒） > NOTIF（6 秒） > PLAY（按第 4 节规则） > FOCUS > IDLE
 9. 未授权辅助功能 → 不弹窗、不刷屏，只降级显示。
 10. 全程无主循环轮询：CPU 空闲时 0.0%。
 
-## 6.1 已落地（v4.3.3）
-- 移除胶囊点击手势，普通应用状态下点击不再出现控制条（对应用例 7）。
-- 媒体控制保留手动入口：菜单栏「媒体控制 / Media Controls」，带勾选状态。
-- 状态机其余部分与 CoreAudio Spike 仍待实施。
+## 6.1 已落地（v4.4.0）
+- 播放检测改用 CoreAudio（`kAudioHardwarePropertyProcessObjectList` +
+  `kAudioProcessPropertyIsRunningOutput`），事件驱动，Spike 已实测通过。
+- 检测到音频输出即进入媒体态并直接显示控制；切换前台应用不影响。
+- 音频停止后保留 60 秒宽限期，避免暂停、切歌把控制条弄丢。
+- 完全移除点击交互：胶囊不响应点击，只有三个控制按钮响应。
+- 已知偏差：CoreAudio 只能判断"是否在发声"，无法区分"暂停"与"停止"，
+  因此宽限期取 60 秒，而非用例中的 5 分钟；如需 5 分钟须依赖 MediaRemote 会话状态（当前不可用）。
 
 ## 7. 实施顺序（未通过前一步不进入下一步）
 

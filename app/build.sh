@@ -13,7 +13,7 @@ VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 mkdir -p "$BUILD"
 # Universal binary: Apple Silicon + Intel, one bundle for both.
 clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
-  -framework AppKit -framework QuartzCore -framework ServiceManagement \
+  -framework AppKit -framework QuartzCore -framework ServiceManagement -framework CoreAudio -framework AudioToolbox \
   "$SRC_DIR/MyIsland.m" -o "$BUILD/MyIsland"
 lipo -info "$BUILD/MyIsland"
 

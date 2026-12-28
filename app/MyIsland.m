@@ -9,6 +9,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <dlfcn.h>
+#import <CoreAudio/CoreAudio.h>
 #import <fcntl.h>
 
 static const CGFloat kPillHeight = 34.0;
@@ -41,6 +42,14 @@ static void MILog(NSString *fmt, ...) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+// Non-activating panel: without this the first click is swallowed to activate
+// the window instead of reaching the gesture recognizer.
+@interface MIPillContentView : NSView
+@end
+@implementation MIPillContentView
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+@end
+
 @interface MIAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) MIPillPanel *pill;
@@ -50,7 +59,6 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSImageView *artView;
 @property(nonatomic, strong) NSButton *prevBtn, *playBtn, *nextBtn;
 @property(nonatomic, strong) NSMenuItem *loginItem;
-@property(nonatomic, strong) NSMenuItem *mediaItem;
 @property(nonatomic, copy) NSString *lastNotifID;
 @property(nonatomic, strong) NSTimer *notifTimer;
 @property(nonatomic, strong) dispatch_source_t dirWatch;
@@ -58,9 +66,12 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, copy) NSString *windowTitle;
 @property(nonatomic, copy) NSString *nowPlayingText;
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
+@property(nonatomic, assign) BOOL audioActive;
+@property(nonatomic, assign) pid_t audioPID;
+@property(nonatomic, strong) NSTimer *audioGraceTimer;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *watchedAudioObjects;
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
-@property(nonatomic, assign) BOOL forceControls;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -125,7 +136,11 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
-  BOOL media = (self.forceControls || (self.nowPlayingActive && self.nowPlayingText.length > 0)) && !self.notifTimer;
+  // Media layout whenever audio is actually playing. Controls are shown only
+  // when the user expanded them (or the menu switch is on), so switching apps
+  // keeps a compact badge that is still one click away from full control.
+  BOOL media = self.audioActive && !self.notifTimer;
+  BOOL showControls = media;  // 有音频输出就直接给控制，不需要点击
 
   NSSize textSize = self.label.attributedStringValue.size;
   // +10: NSTextField keeps inner text-container insets; measuring the string
@@ -135,7 +150,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   CGFloat side = 24.0;             // artwork / button slot
   CGFloat gap = 6.0;
   CGFloat width = textW + 2.0 * kPillHPadding;
-  if (media) width += side + gap + 3.0 * side + 2.0 * gap + 8.0;
+  if (showControls) width += side + gap + 3.0 * side + 2.0 * gap + 8.0;
   width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
 
   NSRect f = NSMakeRect(0, 0, width, kPillHeight);
@@ -149,7 +164,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
   // Label: explicit frame, vertically and horizontally centred inside its slot.
   CGFloat labelX, labelW;
-  if (media) {
+  if (showControls) {
     labelX = kPillHPadding + side + gap;
     labelW = MIN(textW, width - labelX - (3.0 * side + 2.0 * gap + kPillHPadding));
   } else {
@@ -160,11 +175,11 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   self.label.cell.truncatesLastVisibleLine = (textW >= kPillMaxWidth - 2.0 * kPillHPadding);
   self.label.frame = NSMakeRect(labelX, round((kPillHeight - textH) / 2.0) - 1.0, labelW, textH + 2.0);
 
-  self.artView.hidden = !media;
-  self.prevBtn.hidden = !media;
-  self.playBtn.hidden = !media;
-  self.nextBtn.hidden = !media;
-  if (media) {
+  self.artView.hidden = !showControls;
+  self.prevBtn.hidden = !showControls;
+  self.playBtn.hidden = !showControls;
+  self.nextBtn.hidden = !showControls;
+  if (showControls) {
     CGFloat btnY = round((kPillHeight - side) / 2.0);
     self.artView.frame = NSMakeRect(kPillHPadding, btnY, side, side);
     CGFloat bx = width - kPillHPadding - side;
@@ -175,7 +190,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
   NSRect actual = self.pill.frame;
   MILog(@"[MyIsland] mode=%@ screen=%.0fx%.0f scale=%.0f menuBar=%.0f width=%.0f centreX=%.0f screenMid=%.0f centreY=%.0f menuBarBottom=%.0f",
-        media ? @"media" : @"normal", screen.frame.size.width, screen.frame.size.height,
+        media ? (showControls ? @"media-expanded" : @"media-compact") : @"normal", screen.frame.size.width, screen.frame.size.height,
         screen.backingScaleFactor, mb, actual.size.width,
         NSMidX(actual), NSMidX(screen.frame), NSMidY(actual), NSMaxY(screen.frame) - mb);
 }
@@ -185,14 +200,21 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 // Priority: notification > Now Playing > focused window (web page) title > app name.
 - (void)refreshContent {
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
-  NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-  if (self.nowPlayingActive && self.nowPlayingText.length) {
-    self.label.attributedStringValue = [self contentWithIcon:nil title:self.nowPlayingText];
+  NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+  if (self.audioActive) {
+    // Media bead: source app icon + track title when available, else its name.
+    NSRunningApplication *src =
+        self.audioPID > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID] : nil;
+    NSString *title = self.nowPlayingText.length ? self.nowPlayingText
+                                                 : (src.localizedName ?: front.localizedName ?: @"Playing");
+    self.label.attributedStringValue =
+        [self contentWithIcon:(src ?: front).icon
+                        title:[@"🎵 " stringByAppendingString:title]];
   } else if (self.windowTitle.length) {
-    self.label.attributedStringValue = [self contentWithIcon:app.icon title:self.windowTitle];
+    self.label.attributedStringValue = [self contentWithIcon:front.icon title:self.windowTitle];
   } else {
     self.label.attributedStringValue =
-        [self contentWithIcon:app.icon title:app.localizedName ?: @"MyIsland"];
+        [self contentWithIcon:front.icon title:front.localizedName ?: @"MyIsland"];
   }
   [self layoutPill];
 }
@@ -330,6 +352,109 @@ static void MIPostMediaKey(int key, BOOL down) {
   self.playBtn.toolTip = [self textZh:@"播放 / 暂停" en:@"Play / Pause"];
 }
 
+#pragma mark - Audio output detection (CoreAudio, event driven)
+
+// MediaRemote no longer returns Now Playing data on this macOS, so "is anything
+// actually playing" comes from the HAL: a per-process object reports whether it
+// is currently outputting audio. Verified: afplay flips its flag to 1 while
+// playing and back to 0 when it stops.
+- (void)startAudioMonitor {
+  self.watchedAudioObjects = [NSMutableSet set];
+  AudioObjectPropertyAddress list = {kAudioHardwarePropertyProcessObjectList,
+                                     kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  __weak typeof(self) weakSelf = self;
+  OSStatus st = AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &list,
+                                      dispatch_get_main_queue(),
+                                      ^(UInt32 n, const AudioObjectPropertyAddress *a) {
+    (void)n; (void)a;
+    [weakSelf refreshAudioProcesses];
+  });
+  if (st != noErr) MILog(@"[MyIsland] audio list listener failed st=%d", (int)st);
+  [self refreshAudioProcesses];
+}
+
+- (void)refreshAudioProcesses {
+  AudioObjectPropertyAddress list = {kAudioHardwarePropertyProcessObjectList,
+                                     kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, NULL, &size) != noErr) return;
+  int count = (int)(size / sizeof(AudioObjectID));
+  if (count <= 0) return;
+  AudioObjectID *objs = malloc(size);
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, NULL, &size, objs) != noErr) {
+    free(objs);
+    return;
+  }
+
+  pid_t frontPID = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+  pid_t playingFront = 0, playingAny = 0;
+  __weak typeof(self) weakSelf = self;
+
+  for (int i = 0; i < count; i++) {
+    AudioObjectID obj = objs[i];
+    NSNumber *key = @(obj);
+    if (![self.watchedAudioObjects containsObject:key]) {
+      // Watch each process's output flag: changes arrive as events, never polled.
+      AudioObjectPropertyAddress run = {kAudioProcessPropertyIsRunningOutput,
+                                        kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+      OSStatus rst = AudioObjectAddPropertyListenerBlock(obj, &run, dispatch_get_main_queue(),
+                                          ^(UInt32 n, const AudioObjectPropertyAddress *a) {
+        (void)n; (void)a;
+        [weakSelf refreshAudioProcesses];
+      });
+      if (rst != noErr) MILog(@"[MyIsland] audio run listener failed st=%d obj=%u", (int)rst, obj);
+      [self.watchedAudioObjects addObject:key];
+    }
+
+    pid_t pid = 0;
+    UInt32 ps = sizeof(pid);
+    AudioObjectPropertyAddress pa = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+    if (AudioObjectGetPropertyData(obj, &pa, 0, NULL, &ps, &pid) != noErr) continue;
+
+    UInt32 run = 0, rs = sizeof(run);
+    AudioObjectPropertyAddress ra = {kAudioProcessPropertyIsRunningOutput,
+                                     kAudioObjectPropertyScopeGlobal,
+                                     kAudioObjectPropertyElementMain};
+    if (AudioObjectGetPropertyData(obj, &ra, 0, NULL, &rs, &run) != noErr) continue;
+
+    if (run) {
+      if (!playingAny) playingAny = pid;
+      if (pid == frontPID) playingFront = pid;
+    }
+  }
+  free(objs);
+
+  pid_t chosen = playingFront ? playingFront : playingAny;
+  if (chosen) {
+    if (!self.audioActive || chosen != self.audioPID) {
+      MILog(@"[MyIsland] audio start pid=%d (front=%d) of %d process objects",
+            (int)chosen, (int)playingFront, count);
+    }
+    self.audioActive = YES;
+    self.audioPID = chosen;
+    [self.audioGraceTimer invalidate];
+    self.audioGraceTimer = nil;
+    [self refreshContent];
+  } else if (self.audioActive && !self.audioGraceTimer) {
+    // Grace period: a pause or a gap between tracks must not drop the controls.
+    MILog(@"[MyIsland] audio silent, holding media state for grace period");
+    __weak typeof(self) weakSelf = self;
+    self.audioGraceTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:NO
+                                                             block:^(NSTimer *t) {
+      (void)t;
+      weakSelf.audioGraceTimer = nil;
+      MILog(@"[MyIsland] media state ended");
+      weakSelf.audioActive = NO;
+      weakSelf.audioPID = 0;
+      [weakSelf refreshContent];
+    }];
+  }
+}
+
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
 
 - (void)showLatestNotification {
@@ -429,16 +554,6 @@ static void MIPostMediaKey(int key, BOOL down) {
   ax.target = self;
   [menu addItem:ax];
 
-  // Manual entry (spec §4.3): the only way to reveal media controls when the
-  // system will not tell us what is playing. Never triggered by pill clicks.
-  self.mediaItem = [[NSMenuItem alloc]
-      initWithTitle:[self textZh:@"媒体控制" en:@"Media Controls"]
-             action:@selector(toggleControlsFromMenu:)
-      keyEquivalent:@""];
-  self.mediaItem.target = self;
-  self.mediaItem.state = NSControlStateValueOff;
-  [menu addItem:self.mediaItem];
-
   [menu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem *quit = [[NSMenuItem alloc]
@@ -449,15 +564,6 @@ static void MIPostMediaKey(int key, BOOL down) {
   [menu addItem:quit];
   [self refreshLoginState];
   return menu;
-}
-
-// Manual entry only: media controls must never appear from clicking the pill
-// while it is showing an ordinary app (REQUIREMENTS_v5.0 §3 状态机).
-- (void)toggleControlsFromMenu:(id)sender {
-  self.forceControls = !self.forceControls;
-  self.mediaItem.state = self.forceControls ? NSControlStateValueOn : NSControlStateValueOff;
-  MILog(@"[MyIsland] menu media controls=%d", self.forceControls);
-  [self refreshContent];
 }
 
 - (void)openAccessibilitySettings:(id)sender {
@@ -542,7 +648,9 @@ static void MIPostMediaKey(int key, BOOL down) {
       NSWindowCollectionBehaviorFullScreenAuxiliary;
   self.pill.menu = self.sharedMenu;
 
-  NSView *content = self.pill.contentView;
+  MIPillContentView *content =
+      [[MIPillContentView alloc] initWithFrame:NSMakeRect(0, 0, kPillMinWidth, kPillHeight)];
+  self.pill.contentView = content;
   content.wantsLayer = YES;
   content.layer.cornerRadius = kPillHeight / 2.0;
   content.layer.masksToBounds = YES;
@@ -590,8 +698,6 @@ static void MIPostMediaKey(int key, BOOL down) {
   [content addSubview:self.playBtn];
   [content addSubview:self.nextBtn];
 
-  // No click gesture: clicking an ordinary-app pill must do nothing
-  // (REQUIREMENTS_v5.0 §3 / §8). Media controls only via the menu.
   [self.pill orderFrontRegardless];
 }
 
@@ -605,6 +711,7 @@ static void MIPostMediaKey(int key, BOOL down) {
   [self updateFrontApp:nil];
   [self startNotificationWatch];
   [self startNowPlaying];
+  [self startAudioMonitor];
   [self removeLegacyLaunchAgent];
   if (@available(macOS 13.0, *)) {
     MILog(@"[MyIsland] login item status=%ld", (long)SMAppService.mainAppService.status);
