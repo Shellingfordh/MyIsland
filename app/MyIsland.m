@@ -372,18 +372,24 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 - (void)sendMediaCommand:(int)command {
-  // MRMediaRemoteSendCommand drives the current player and needs no
-  // accessibility trust, unlike synthesising hardware media keys.
+  int key = (command == 2) ? 16 : (command == 4) ? 17 : 18;
+  // Hardware media keys work with every player (Chrome included) but require
+  // Accessibility trust; fall back to MediaRemote when that grant is missing.
+  if (AXIsProcessTrusted()) {
+    MIPostMediaKey(key, YES);
+    MIPostMediaKey(key, NO);
+    MILog(@"[MyIsland] media key %d posted (AX trusted)", key);
+    return;
+  }
   if (self.mrSendCommand) {
     Boolean (*send)(int, CFDictionaryRef) = self.mrSendCommand;
     Boolean ok = send(command, NULL);
-    MILog(@"[MyIsland] MRMediaRemoteSendCommand(%d) -> %d", command, (int)ok);
+    MILog(@"[MyIsland] MRMediaRemoteSendCommand(%d) -> %d (no AX trust)", command, (int)ok);
     if (ok) return;
   }
-  int key = (command == 2) ? 16 : (command == 4) ? 17 : 18;
   MIPostMediaKey(key, YES);
   MIPostMediaKey(key, NO);
-  MILog(@"[MyIsland] fallback media key %d posted", key);
+  MILog(@"[MyIsland] last-resort media key %d posted", key);
 }
 
 - (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
@@ -643,6 +649,10 @@ static void MIPostMediaKey(int key, BOOL down) {
 
 - (void)openAccessibilitySettings:(id)sender {
   (void)sender;
+  // Prompt once, on explicit user action. Without this call the app never
+  // registers in the Accessibility list, so the checkbox had nothing to toggle.
+  NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES };
+  AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
   [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
       @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
 }
