@@ -126,7 +126,9 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   BOOL media = self.nowPlayingActive && self.nowPlayingText.length > 0 && !self.notifTimer;
 
   NSSize textSize = self.label.attributedStringValue.size;
-  CGFloat textW = ceil(textSize.width);
+  // +10: NSTextField keeps inner text-container insets; measuring the string
+  // alone makes the field narrower than its content and truncates the tail.
+  CGFloat textW = ceil(textSize.width) + 10.0;
   CGFloat textH = ceil(textSize.height);
   CGFloat side = 24.0;             // artwork / button slot
   CGFloat gap = 6.0;
@@ -152,6 +154,8 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     labelW = MIN(textW, width - 2.0 * kPillHPadding);
     labelX = round((width - labelW) / 2.0);
   }
+  // Only truncate when we really hit the width cap, never on short labels.
+  self.label.cell.truncatesLastVisibleLine = (textW >= kPillMaxWidth - 2.0 * kPillHPadding);
   self.label.frame = NSMakeRect(labelX, round((kPillHeight - textH) / 2.0) - 1.0, labelW, textH + 2.0);
 
   self.artView.hidden = !media;
@@ -227,12 +231,10 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 }
 
 - (void)observeFrontApp {
-  if (!AXIsProcessTrusted()) {
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
-      (__bridge id)kAXTrustedCheckOptionPrompt : @YES
-    });
-    return;
-  }
+  // Never prompt from here: this runs on every front-app change, and an
+  // ad-hoc re-signed binary is treated as a new app by TCC, so prompting
+  // repeatedly spams the user. The menu has an explicit grant entry instead.
+  if (!AXIsProcessTrusted()) return;
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
   if (!app || app.processIdentifier == self.observedPID) return;
 
@@ -400,6 +402,13 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
       keyEquivalent:@""];
   self.loginItem.target = self;
   [menu addItem:self.loginItem];
+
+  NSMenuItem *ax = [[NSMenuItem alloc]
+      initWithTitle:[self textZh:@"授权辅助功能…" en:@"Grant Accessibility…"]
+             action:@selector(openAccessibilitySettings:)
+      keyEquivalent:@""];
+  ax.target = self;
+  [menu addItem:ax];
   [menu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem *quit = [[NSMenuItem alloc]
@@ -410,6 +419,12 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [menu addItem:quit];
   [self refreshLoginState];
   return menu;
+}
+
+- (void)openAccessibilitySettings:(id)sender {
+  (void)sender;
+  [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+      @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
 }
 
 - (void)quitMyIsland:(id)sender {

@@ -17,3 +17,22 @@
 - DMG installer used wrong config path (`MyIsland.app/config` instead of DMG root `config`). Fixed by computing DMG root in installer script.
 - `launchctl load` failed with I/O error. Switched to `launchctl bootstrap gui/$UID` + `kickstart`.
 - Installer failed to overwrite existing binary due to read-only permissions. Added `rm -f "$BIN_DST"` before copy.
+
+## 2026-12-28 追加：授权弹窗刷屏与文字被截断
+
+**症状**：菜单栏反复弹出辅助功能授权；App 名称尾部显示为「…」。
+
+**原因**：
+1. `observeFrontApp` 在每次前台 App 切换时调用 `AXIsProcessTrustedWithOptions(prompt:YES)`，
+   等于把系统授权弹窗绑在了最高频的事件上。
+2. 每次构建都用 ad-hoc 重新签名，cdhash 变化，TCC 把它当成一个新 App，
+   之前给过的授权不再生效，于是每次都重新弹。
+3. 标签宽度直接用 `NSAttributedString.size.width`，没算 NSTextField 内部
+   text container 的留白，字段比内容窄 → 尾部截断。
+
+**修复**：
+- 不再自动弹授权，只静默 `AXIsProcessTrusted()`；菜单新增「授权辅助功能…」，
+  点击直接打开系统设置对应面板。
+- 文字测量加 10pt 余量，仅在达到最大宽度时才允许截断。
+- 稳定签名（自签名证书固定 DR）待做；在那之前每次重新构建都需要重新授权一次，
+  所以不要在已授权后无谓地重签/重启。
