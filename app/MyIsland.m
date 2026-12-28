@@ -1,11 +1,13 @@
 // MyIsland — native Dynamic Island pill + real menu bar status item.
-// No sketchybar overlay: the window is exactly pill-sized, so it never swallows
-// clicks meant for the system menu bar.
+// Single window, exactly pill-sized: never swallows clicks meant for the menu bar.
+// Text and icon are ONE centred attributed string, so nothing is nudged in px apart.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 static const CGFloat kPillHeight = 32.0;
-static const CGFloat kPillMaxWidth = 360.0;
+static const CGFloat kPillMaxWidth = 380.0;
 static const CGFloat kPillMinWidth = 96.0;
+static const CGFloat kPillHPadding = 18.0;
 
 @interface MIPillPanel : NSPanel
 @end
@@ -17,99 +19,130 @@ static const CGFloat kPillMinWidth = 96.0;
 @interface MIAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) MIPillPanel *pill;
-@property(nonatomic, strong) NSVisualEffectView *glass;
-@property(nonatomic, strong) NSImageView *iconView;
 @property(nonatomic, strong) NSTextField *label;
+@property(nonatomic, strong) CAGradientLayer *rim;
 @end
 
 @implementation MIAppDelegate
 
 #pragma mark - Geometry
 
-// Menu bar height for a screen = top inset between frame and visibleFrame.
-// Works for notched and non-notched screens and for any display scaling.
+// Menu bar height = top inset between frame and visibleFrame. Tracks notches,
+// display scaling and per-display differences; no hard-coded model numbers.
 - (CGFloat)menuBarHeightForScreen:(NSScreen *)screen {
   CGFloat inset = NSMaxY(screen.frame) - NSMaxY(screen.visibleFrame);
   return inset > 1.0 ? inset : 24.0;
 }
 
-// Pill vertical centre == the menu bar's bottom edge, on the main screen.
+- (NSAttributedString *)pillContentForApp:(NSRunningApplication *)app {
+  NSMutableAttributedString *out = [NSMutableAttributedString new];
+
+  NSImage *icon = app.icon;
+  if (icon) {
+    NSTextAttachment *attachment = [NSTextAttachment new];
+    attachment.image = icon;
+    attachment.bounds = NSMakeRect(0, -3.5, 16, 16);  // optically centred on the text line
+    [out appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
+  }
+
+  NSString *name = app.localizedName ?: @"MyIsland";
+  [out appendAttributedString:[[NSAttributedString alloc]
+      initWithString:name
+          attributes:@{NSFontAttributeName : [NSFont systemFontOfSize:13.0
+                                                          weight:NSFontWeightMedium],
+                       NSForegroundColorAttributeName : NSColor.whiteColor}]];
+
+  NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+  style.alignment = NSTextAlignmentCenter;
+  style.lineBreakMode = NSLineBreakByTruncatingTail;
+  [out addAttribute:NSParagraphStyleAttributeName value:style range:NSMakeRange(0, out.length)];
+  return out;
+}
+
+// Pill vertical centre == menu bar bottom edge; content centred as one unit.
 - (void)layoutPill {
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
 
-  CGFloat labelWidth = ceil([self.label intrinsicContentSize].width);
-  CGFloat width = 14.0 + 18.0 + 8.0 + labelWidth + 16.0;
+  CGFloat contentWidth = ceil(self.label.attributedStringValue.size.width);
+  CGFloat width = contentWidth + 2.0 * kPillHPadding;
   width = MAX(kPillMinWidth, MIN(kPillMaxWidth, width));
-  self.label.frame = NSMakeRect(40, 0, width - 56.0, kPillHeight);
 
   NSRect f = NSMakeRect(0, 0, width, kPillHeight);
   f.origin.x = round(NSMidX(screen.frame) - width / 2.0);
   f.origin.y = round(NSMaxY(screen.frame) - mb - kPillHeight / 2.0);
   [self.pill setFrame:f display:YES animate:NO];
 
-  NSLog(@"[MyIsland] screen=%.0fx%.0f menuBar=%.0f pill=(%.0f, %.0f, %.0f, %.0f) centreY=%.0f menuBarBottom=%.0f",
-        screen.frame.size.width, screen.frame.size.height, mb,
+  self.rim.frame = self.pill.contentView.bounds;
+  self.rim.cornerRadius = kPillHeight / 2.0;
+
+  NSLog(@"[MyIsland] screen=%.0fx%.0f scale=%.0f menuBar=%.0f pill=(%.0f, %.0f, %.0f, %.0f) centreY=%.0f menuBarBottom=%.0f",
+        screen.frame.size.width, screen.frame.size.height, screen.backingScaleFactor, mb,
         f.origin.x, f.origin.y, f.size.width, f.size.height,
         NSMidY(f), NSMaxY(screen.frame) - mb);
 }
 
-#pragma mark - Front app
-
 - (void)updateFrontApp:(NSNotification *)note {
   (void)note;
   NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-  NSString *name = app.localizedName ?: @"Finder";
-  self.label.stringValue = name;
-  NSImage *icon = app.icon;
-  if (icon) {
-    icon.size = NSMakeSize(18, 18);
-    self.iconView.image = icon;
-  }
+  self.label.attributedStringValue = [self pillContentForApp:app];
   [self layoutPill];
 }
 
-#pragma mark - Menu bar icon (vector, template — no bitmap white edges)
+#pragma mark - Menu bar icon: the real product logo from the release bundle
 
-- (NSImage *)statusIcon {
-  NSImage *img = [NSImage imageWithSize:NSMakeSize(18, 18)
-                                flipped:NO
-                         drawingHandler:^BOOL(NSRect dst) {
-    (void)dst;
-    [NSColor.blackColor setStroke];
-    NSBezierPath *capsule =
-        [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2.5, 5.0, 13.0, 8.0)
-                                       xRadius:4.0
-                                       yRadius:4.0];
-    capsule.lineWidth = 1.3;
-    [capsule stroke];
-    NSBezierPath *dot =
-        [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.5, 7.5, 3.0, 3.0)];
-    [NSColor.blackColor setFill];
-    [dot fill];
+- (NSImage *)menuBarIcon {
+  NSImage *src = [NSImage imageNamed:@"myisland-icon"];
+  if (!src) {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"myisland-icon" ofType:@"png"];
+    if (path) src = [[NSImage alloc] initWithContentsOfFile:path];
+  }
+  if (!src) return nil;
+
+  // The source PNG ships with a white margin around the rounded square.
+  // Crop to the artwork and clip to its rounded shape: no white edges in the bar.
+  CGFloat side = MIN(src.size.width, src.size.height);
+  NSRect crop = NSInsetRect(NSMakeRect(0, 0, src.size.width, src.size.height),
+                            src.size.width * 0.145, src.size.height * 0.145);
+  (void)side;
+  NSImage *icon = [NSImage imageWithSize:NSMakeSize(18, 18)
+                                 flipped:NO
+                          drawingHandler:^BOOL(NSRect dst) {
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:dst xRadius:4.5 yRadius:4.5];
+    [clip addClip];
+    [src drawInRect:dst fromRect:crop operation:NSCompositingOperationSourceOver fraction:1.0];
     return YES;
   }];
-  img.template = YES;
-  return img;
+  icon.template = NO;
+  return icon;
 }
 
 - (void)buildStatusItem {
   self.statusItem =
       [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-  self.statusItem.button.image = [self statusIcon];
-  self.statusItem.button.imagePosition = NSImageOnly;
+  NSImage *icon = [self menuBarIcon];
+  if (icon) {
+    self.statusItem.button.image = icon;
+    self.statusItem.button.imagePosition = NSImageOnly;
+  } else {
+    self.statusItem.button.title = @"MyIsland";
+  }
   self.statusItem.button.toolTip = @"MyIsland";
+  self.statusItem.menu = [self islandMenu];
+}
 
-  NSMenu *menu = [NSMenu new];
+- (NSMenu *)islandMenu {
   NSString *lang = NSLocale.preferredLanguages.firstObject ?: @"en";
   NSString *title = [lang hasPrefix:@"zh"] ? @"退出 MyIsland" : @"Quit MyIsland";
+  NSMenu *menu = [NSMenu new];
   NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:title
                                                 action:@selector(quitMyIsland:)
                                          keyEquivalent:@""];
   quit.target = self;
   [menu addItem:quit];
-  self.statusItem.menu = menu;
+  return menu;
 }
 
 - (void)quitMyIsland:(id)sender {
@@ -134,42 +167,49 @@ static const CGFloat kPillMinWidth = 96.0;
   self.pill.collectionBehavior =
       NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
       NSWindowCollectionBehaviorFullScreenAuxiliary;
+  self.pill.menu = [self islandMenu];
 
   NSView *content = self.pill.contentView;
   content.wantsLayer = YES;
   content.layer.cornerRadius = kPillHeight / 2.0;
   content.layer.masksToBounds = YES;
-  content.layer.borderWidth = 0.5;
-  content.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
 
-  self.glass = [[NSVisualEffectView alloc] initWithFrame:content.bounds];
-  self.glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  self.glass.material = NSVisualEffectMaterialPopover;
-  self.glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-  self.glass.state = NSVisualEffectStateActive;
-  [content addSubview:self.glass];
+  // Gradient rim in the product colours; the glass sits 1px inside it,
+  // so only a hairline gradient ring is visible around the pill.
+  self.rim = [CAGradientLayer layer];
+  self.rim.colors = @[
+    (id)[NSColor colorWithRed:0.35 green:0.62 blue:1.00 alpha:0.85].CGColor,
+    (id)[NSColor colorWithRed:0.72 green:0.45 blue:1.00 alpha:0.85].CGColor,
+    (id)[NSColor colorWithRed:1.00 green:0.45 blue:0.70 alpha:0.85].CGColor,
+    (id)[NSColor colorWithRed:0.35 green:0.90 blue:0.75 alpha:0.85].CGColor
+  ];
+  self.rim.startPoint = CGPointMake(0, 0);
+  self.rim.endPoint = CGPointMake(1, 1);
+  [content.layer addSublayer:self.rim];
 
-  self.iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(14, 7, 18, 18)];
-  self.iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-  [content addSubview:self.iconView];
+  NSVisualEffectView *glass =
+      [[NSVisualEffectView alloc] initWithFrame:NSInsetRect(content.bounds, 1.0, 1.0)];
+  glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  glass.material = NSVisualEffectMaterialPopover;
+  glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+  glass.state = NSVisualEffectStateActive;
+  glass.wantsLayer = YES;
+  glass.layer.cornerRadius = (kPillHeight - 2.0) / 2.0;
+  glass.layer.masksToBounds = YES;
+  [content addSubview:glass];
 
-  self.label = [NSTextField labelWithString:@"MyIsland"];
-  self.label.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
-  self.label.textColor = NSColor.whiteColor;
-  self.label.frame = NSMakeRect(40, 0, 200, kPillHeight);
-  self.label.lineBreakMode = NSLineBreakByTruncatingTail;
+  self.label = [NSTextField labelWithString:@""];
+  self.label.translatesAutoresizingMaskIntoConstraints = NO;
   self.label.maximumNumberOfLines = 1;
+  self.label.cell.usesSingleLineMode = YES;
   [content addSubview:self.label];
-
-  NSMenu *menu = [NSMenu new];
-  NSString *lang = NSLocale.preferredLanguages.firstObject ?: @"en";
-  NSMenuItem *quit = [[NSMenuItem alloc]
-      initWithTitle:[lang hasPrefix:@"zh"] ? @"退出 MyIsland" : @"Quit MyIsland"
-             action:@selector(quitMyIsland:)
-      keyEquivalent:@""];
-  quit.target = self;
-  [menu addItem:quit];
-  self.pill.menu = menu;
+  [NSLayoutConstraint activateConstraints:@[
+    [self.label.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+    [self.label.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
+    [self.label.widthAnchor constraintLessThanOrEqualToAnchor:content.widthAnchor
+                                                   multiplier:1.0
+                                                     constant:-2.0 * kPillHPadding]
+  ]];
 
   [self.pill orderFrontRegardless];
 }

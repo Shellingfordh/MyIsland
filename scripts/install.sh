@@ -109,7 +109,7 @@ if command -v clang >/dev/null 2>&1; then
   <string>$APP_LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$HOME/.local/bin/myisland</string>
+    <string>/Applications/MyIsland.app/Contents/MacOS/MyIsland</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

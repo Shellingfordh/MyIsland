@@ -1,13 +1,23 @@
 #!/bin/bash
-# Build the native MyIsland app (pill + real menu bar status item).
-# Output: ~/.local/bin/myisland
+# Build MyIsland.app and install it into /Applications.
+# The bundle carries the real product icon (assets/myisland-icon.icns),
+# so Finder / Launchpad / the menu bar all show the same logo.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-OUT_DIR="${MYISLAND_BIN_DIR:-$HOME/.local/bin}"
-OUT="$OUT_DIR/myisland"
+ROOT="$(cd "$SRC_DIR/.." && pwd)"
+BUILD="$ROOT/.build"
+APP_DIR="${MYISLAND_APP_DIR:-/Applications/MyIsland.app}"
 
-mkdir -p "$OUT_DIR"
-clang -fobjc-arc -O2 -framework AppKit "$SRC_DIR/MyIsland.m" -o "$OUT"
-codesign --force --sign - "$OUT" >/dev/null 2>&1 || true
-echo "==> Built $OUT"
+mkdir -p "$BUILD"
+clang -fobjc-arc -O2 -framework AppKit -framework QuartzCore \
+  "$SRC_DIR/MyIsland.m" -o "$BUILD/MyIsland"
+
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+cp "$BUILD/MyIsland" "$APP_DIR/Contents/MacOS/MyIsland"
+cp "$SRC_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+cp "$ROOT/assets/myisland-icon.icns" "$APP_DIR/Contents/Resources/myisland-icon.icns"
+cp "$ROOT/assets/myisland-icon.png" "$APP_DIR/Contents/Resources/myisland-icon.png"
+
+codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+echo "==> Installed $APP_DIR"

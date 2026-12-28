@@ -5,3 +5,4 @@ config.json
 userconfig.sh
 agent.conf
 *.sh.x
+.build/

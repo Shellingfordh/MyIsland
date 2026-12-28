@@ -34,7 +34,7 @@ else
 fi
 
 echo "== Native app =="
-if [ -x "$HOME/.local/bin/myisland" ]; then
+if [ -x "/Applications/MyIsland.app/Contents/MacOS/MyIsland" ]; then
   ok "myisland built"
   if pgrep -x myisland >/dev/null 2>&1; then
     ok "native pill + menu bar icon running"
@@ -42,7 +42,7 @@ if [ -x "$HOME/.local/bin/myisland" ]; then
     fail "myisland is not running (run scripts/install.sh)"
   fi
 else
-  warn "myisland not built (run scripts/install.sh)"
+  warn "MyIsland.app not installed (run scripts/install.sh)"
 fi
 
 echo "== Config =="
