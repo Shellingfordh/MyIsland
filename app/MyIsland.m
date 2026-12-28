@@ -50,6 +50,12 @@ static void MILog(NSString *fmt, ...) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 @end
 
+@interface MIPillButton : NSButton
+@end
+@implementation MIPillButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+@end
+
 @interface MIAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) MIPillPanel *pill;
@@ -67,6 +73,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, copy) NSString *nowPlayingText;
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL audioActive;
+@property(nonatomic, assign) NSTimeInterval lastAudioAt;
 @property(nonatomic, assign) BOOL titleMedia;
 @property(nonatomic, assign) pid_t audioPID;
 @property(nonatomic, strong) NSTimer *audioGraceTimer;
@@ -362,10 +369,18 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 - (void)sendMediaCommand:(int)command {
+  // MRMediaRemoteSendCommand drives the current player and needs no
+  // accessibility trust, unlike synthesising hardware media keys.
+  if (self.mrSendCommand) {
+    Boolean (*send)(int, CFDictionaryRef) = self.mrSendCommand;
+    Boolean ok = send(command, NULL);
+    MILog(@"[MyIsland] MRMediaRemoteSendCommand(%d) -> %d", command, (int)ok);
+    if (ok) return;
+  }
   int key = (command == 2) ? 16 : (command == 4) ? 17 : 18;
   MIPostMediaKey(key, YES);
   MIPostMediaKey(key, NO);
-  MILog(@"[MyIsland] media key %d posted", key);
+  MILog(@"[MyIsland] fallback media key %d posted", key);
 }
 
 - (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
@@ -455,30 +470,34 @@ static void MIPostMediaKey(int key, BOOL down) {
   free(objs);
 
   pid_t chosen = playingFront ? playingFront : playingAny;
-  if (chosen) {
-    if (!self.audioActive || chosen != self.audioPID) {
-      MILog(@"[MyIsland] audio start pid=%d (front=%d) of %d process objects",
-            (int)chosen, (int)playingFront, count);
-    }
-    self.audioActive = YES;
-    self.audioPID = chosen;
-    [self.audioGraceTimer invalidate];
-    self.audioGraceTimer = nil;
-    [self refreshContent];
-  } else if (self.audioActive && !self.audioGraceTimer) {
-    // Grace period: a pause or a gap between tracks must not drop the controls.
-    MILog(@"[MyIsland] audio silent, holding media state for grace period");
+  NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+  if (chosen) self.lastAudioAt = now;
+
+  // Audio counts as playing while output is live, or for 60s after it stopped so
+  // pauses and track gaps do not drop the controls. Recomputed every pass, so a
+  // stale flag can never keep the pill in media mode forever.
+  BOOL active = (chosen != 0) || (self.lastAudioAt > 0 && now - self.lastAudioAt < 60.0);
+  if (active != self.audioActive) {
+    MILog(@"[MyIsland] audio active=%d pid=%d", active, (int)chosen);
+  }
+  self.audioActive = active;
+  if (chosen) self.audioPID = chosen;
+  else if (!active) self.audioPID = 0;
+
+  [self.audioGraceTimer invalidate];
+  self.audioGraceTimer = nil;
+  if (active && !chosen) {
+    // One re-check when the grace window ends; no polling loop.
+    NSTimeInterval wait = MAX(0.5, 60.0 - (now - self.lastAudioAt));
     __weak typeof(self) weakSelf = self;
-    self.audioGraceTimer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:NO
+    self.audioGraceTimer = [NSTimer scheduledTimerWithTimeInterval:wait repeats:NO
                                                              block:^(NSTimer *t) {
       (void)t;
       weakSelf.audioGraceTimer = nil;
-      MILog(@"[MyIsland] media state ended");
-      weakSelf.audioActive = NO;
-      weakSelf.audioPID = 0;
-      [weakSelf refreshContent];
+      [weakSelf refreshAudioProcesses];
     }];
   }
+  [self refreshContent];
 }
 
 #pragma mark - Notifications (state file written by plugins/notifier.sh)
@@ -646,7 +665,7 @@ static void MIPostMediaKey(int key, BOOL down) {
 #pragma mark - Pill
 
 - (NSButton *)transportButton:(NSString *)symbol action:(SEL)action {
-  NSButton *button = [NSButton new];
+  MIPillButton *button = [MIPillButton new];
   button.bordered = NO;
   button.bezelStyle = NSBezelStyleRegularSquare;
   button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
