@@ -8,6 +8,7 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SRC_DIR/.." && pwd)"
 BUILD="$ROOT/.build"
 APP_DIR="${MYISLAND_APP_DIR:-/Applications/MyIsland.app}"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 
 mkdir -p "$BUILD"
 # Universal binary: Apple Silicon + Intel, one bundle for both.
@@ -19,8 +20,11 @@ lipo -info "$BUILD/MyIsland"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BUILD/MyIsland" "$APP_DIR/Contents/MacOS/MyIsland"
 cp "$SRC_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+# Stamp the real version every build so the installed bundle is identifiable.
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/assets/myisland-icon.icns" "$APP_DIR/Contents/Resources/myisland-icon.icns"
 cp "$ROOT/assets/myisland-icon.png" "$APP_DIR/Contents/Resources/myisland-icon.png"
 
-codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 || true
 echo "==> Installed $APP_DIR"

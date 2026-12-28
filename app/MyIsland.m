@@ -59,6 +59,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
+@property(nonatomic, assign) BOOL forceControls;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -123,7 +124,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
-  BOOL media = self.nowPlayingActive && self.nowPlayingText.length > 0 && !self.notifTimer;
+  BOOL media = (self.forceControls || (self.nowPlayingActive && self.nowPlayingText.length > 0)) && !self.notifTimer;
 
   NSSize textSize = self.label.attributedStringValue.size;
   // +10: NSTextField keeps inner text-container insets; measuring the string
@@ -295,10 +296,27 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   });
 }
 
+// Hardware media keys need no MediaRemote read entitlement and drive whatever
+// is currently playing (including YouTube in Chrome).
+// 16 = play/pause, 17 = next, 18 = previous (IOKit HID usage ids).
+static void MIPostMediaKey(int key, BOOL down) {
+  NSEvent *event = [NSEvent otherEventWithType:NSEventTypeSystemDefined
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                       subtype:8
+                                         data1:(key << 16) | ((down ? 0xA : 0xB) << 8)
+                                         data2:-1];
+  CGEventPost(kCGHIDEventTap, event.CGEvent);
+}
+
 - (void)sendMediaCommand:(int)command {
-  if (!self.mrSendCommand) return;
-  Boolean (*send)(int, NSDictionary *) = self.mrSendCommand;
-  send(command, nil);
+  int key = (command == 2) ? 16 : (command == 4) ? 17 : 18;
+  MIPostMediaKey(key, YES);
+  MIPostMediaKey(key, NO);
+  MILog(@"[MyIsland] media key %d posted", key);
 }
 
 - (void)transportPrev:(id)sender { (void)sender; [self sendMediaCommand:5]; }          // kMRPreviousTrack
@@ -419,6 +437,16 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [menu addItem:quit];
   [self refreshLoginState];
   return menu;
+}
+
+- (void)toggleControls:(NSClickGestureRecognizer *)gr {
+  NSPoint p = [gr locationInView:self.pill.contentView];
+  for (NSButton *b in @[ self.prevBtn, self.playBtn, self.nextBtn ]) {
+    if (!b.hidden && NSPointInRect(p, b.frame)) return;  // let the button handle it
+  }
+  self.forceControls = !self.forceControls;
+  MILog(@"[MyIsland] controls expanded=%d", self.forceControls);
+  [self refreshContent];
 }
 
 - (void)openAccessibilitySettings:(id)sender {
@@ -551,6 +579,9 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [content addSubview:self.playBtn];
   [content addSubview:self.nextBtn];
 
+  NSClickGestureRecognizer *click =
+      [[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(toggleControls:)];
+  [content addGestureRecognizer:click];
   [self.pill orderFrontRegardless];
 }
 

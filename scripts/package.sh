@@ -3,7 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:-4.0.0}"
+VERSION="${1:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
+echo "$VERSION" > "$ROOT/VERSION"
 STAGE="$ROOT/.build/dmg"
 OUT="$ROOT/.build/MyIsland-$VERSION-universal.dmg"
 
