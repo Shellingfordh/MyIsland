@@ -27,27 +27,22 @@ if command -v brightness >/dev/null 2>&1; then ok "brightness found (scroll brig
 if command -v nightlight >/dev/null 2>&1; then ok "nightlight found (Flux menu works)"; else warn "nightlight not found (Flux menu entries will prompt to install)"; fi
 
 echo "== sketchybar =="
-if command -v sketchybar >/dev/null 2>&1; then
-  ok "sketchybar found: $(command -v sketchybar)"
-  if pgrep -x sketchybar >/dev/null 2>&1; then
-    ok "sketchybar is running"
-  else
-    fail "sketchybar is not running (start it with: brew services start sketchybar)"
-  fi
+if pgrep -x sketchybar >/dev/null 2>&1; then
+  warn "sketchybar is running; its full-width topmost bar blocks the system menu bar (scripts/install.sh stops it)"
 else
-  fail "sketchybar not installed (brew install sketchybar)"
+  ok "no sketchybar overlay running"
 fi
 
-echo "== Menu bar icon =="
-if [ -x "$HOME/.local/bin/myisland-menubar" ]; then
-  ok "myisland-menubar built"
-  if pgrep -x myisland-menubar >/dev/null 2>&1; then
-    ok "menu bar icon is running (real NSStatusItem, no overlay)"
+echo "== Native app =="
+if [ -x "$HOME/.local/bin/myisland" ]; then
+  ok "myisland built"
+  if pgrep -x myisland >/dev/null 2>&1; then
+    ok "native pill + menu bar icon running"
   else
-    fail "menu bar icon is not running (run scripts/install.sh)"
+    fail "myisland is not running (run scripts/install.sh)"
   fi
 else
-  warn "myisland-menubar not built (run scripts/install.sh)"
+  warn "myisland not built (run scripts/install.sh)"
 fi
 
 echo "== Config =="

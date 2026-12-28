@@ -83,80 +83,50 @@ else
   echo "==> Skipping notifier LaunchAgent (--no-notifier)"
 fi
 
-if command -v sketchybar >/dev/null 2>&1; then
-  if pgrep -x sketchybar >/dev/null 2>&1; then
-    echo "==> Reloading sketchybar"
-    sketchybar --reload || true
-  elif command -v brew >/dev/null 2>&1; then
-    # Also registers it to start at login; "Quit MyIsland" undoes this again.
-    echo "==> Starting sketchybar (brew services)"
-    brew services start sketchybar || true
-  else
-    # No Homebrew on this machine: run sketchybar through a LaunchAgent instead,
-    # so it survives the shell that started it and comes back after login.
-    BAR_LABEL="com.myisland.sketchybar"
-    BAR_PLIST="$HOME/Library/LaunchAgents/$BAR_LABEL.plist"
-    BAR_BIN="$(command -v sketchybar)"
-    echo "==> Starting sketchybar via LaunchAgent ($BAR_LABEL)"
-    cat > "$BAR_PLIST" <<EOF
+# The pill is a native window now, so the sketchybar overlay must stay off:
+# a full-width topmost bar swallows every click aimed at the system menu bar.
+if pgrep -x sketchybar >/dev/null 2>&1; then
+  echo "==> Stopping legacy sketchybar overlay"
+  if command -v brew >/dev/null 2>&1; then brew services stop sketchybar 2>/dev/null || true; fi
+  launchctl bootout "gui/$UID/sh.brew.sketchybar" 2>/dev/null || true
+  launchctl bootout "gui/$UID/com.myisland.sketchybar" 2>/dev/null || true
+  pkill -x sketchybar 2>/dev/null || true
+fi
+
+# --- Real menu bar icon (NSStatusItem), replaces the old sketchybar overlay ---
+# --- Native MyIsland app: pill window + real menu bar NSStatusItem ---
+APP_LABEL="com.myisland.app"
+APP_PLIST="$HOME/Library/LaunchAgents/$APP_LABEL.plist"
+if command -v clang >/dev/null 2>&1; then
+  echo "==> Building native MyIsland app"
+  bash "$SRC/app/build.sh"
+  cat > "$APP_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>$BAR_LABEL</string>
+  <string>$APP_LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$BAR_BIN</string>
+    <string>$HOME/.local/bin/myisland</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <false/>
   <key>StandardOutPath</key>
-  <string>/tmp/myisland-sketchybar.log</string>
+  <string>/tmp/myisland-app.log</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/myisland-sketchybar.log</string>
+  <string>/tmp/myisland-app.log</string>
 </dict>
 </plist>
 EOF
-    launchctl bootout "gui/$UID/$BAR_LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$UID" "$BAR_PLIST"
-  fi
+  launchctl enable "gui/$UID/$APP_LABEL" 2>/dev/null || true
+  launchctl bootout "gui/$UID/$APP_LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID" "$APP_PLIST"
 else
-  echo "==> sketchybar not found. Install it with: brew install sketchybar"
-  echo "    (sketchybar needs Accessibility permission to draw the menu bar)"
-fi
-
-# --- Real menu bar icon (NSStatusItem), replaces the old sketchybar overlay ---
-MENU_LABEL="com.myisland.menubar"
-MENU_PLIST="$HOME/Library/LaunchAgents/$MENU_LABEL.plist"
-if command -v clang >/dev/null 2>&1; then
-  echo "==> Building menu bar icon"
-  bash "$SRC/menubar/build.sh"
-  cat > "$MENU_PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$MENU_LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$HOME/.local/bin/myisland-menubar</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-</dict>
-</plist>
-EOF
-  launchctl enable "gui/$UID/$MENU_LABEL" 2>/dev/null || true
-  launchctl bootout "gui/$UID/$MENU_LABEL" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID" "$MENU_PLIST"
-else
-  echo "==> clang not found, skipping menu bar icon (install Xcode Command Line Tools)"
+  echo "==> clang not found, skipping native app (install Xcode Command Line Tools)"
 fi
 
 echo "==> Done. Run scripts/doctor.sh to verify the setup."

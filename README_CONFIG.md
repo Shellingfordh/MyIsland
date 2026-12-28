@@ -12,8 +12,9 @@ MyIsland 是一个 Dynamic Island 风格的 SketchyBar 中央胶囊（item: `isl
 - 热度数据：`plugins/hotness.sh`
 - 上下文卡片：`plugins/context_cards.sh`
 - Drop Box 轮询：`plugins/drop_watch.sh`
-- 退出：系统菜单栏中的 MyIsland 图标是原生 `NSStatusItem`（源码 `menubar/MyIslandMenu.m`，`menubar/build.sh` 编译到 `~/.local/bin/myisland-menubar`，由 LaunchAgent `com.myisland.menubar` 拉起）。选择「退出 MyIsland」后运行 `plugins/quit.sh`：卸载并禁用 notifier 与 menubar LaunchAgent，再停掉 SketchyBar（brew 管理时走 `brew services stop sketchybar`，否则 KeepAlive 会立刻重启）。重新运行 `scripts/install.sh` 会重新启用两者。
-- 早期版本曾用 sketchybar 的 `island_menu` / `island_quit` 覆盖层图标，已移除：覆盖层压在系统菜单栏上会挡住真实状态图标的点击。
+- 退出：系统菜单栏中的 MyIsland 图标是原生 `NSStatusItem`，与胶囊一起由同一个原生程序提供（源码 `app/MyIsland.m`，`app/build.sh` 编译到 `~/.local/bin/myisland`，由 LaunchAgent `com.myisland.app` 拉起）。选择「退出 MyIsland」后运行 `plugins/quit.sh`：卸载并禁用 notifier 与 app LaunchAgent，并停掉残留的 sketchybar 覆盖层。重新运行 `scripts/install.sh` 会重新启用两者。
+- 早期版本曾用 sketchybar 的 `island_menu` / `island_quit` 覆盖层图标，已移除：覆盖层压在系统菜单栏上会挡住真实状态图标的点击。同理，胶囊本身也不再由 sketchybar 绘制——它的 bar 是一条全宽置顶窗口，会吞掉整个菜单栏的点按；现在胶囊是独立的原生 `NSPanel`，窗口只有胶囊那么大。
+- 胶囊定位：`menuBarHeight = NSMaxY(screen.frame) - NSMaxY(screen.visibleFrame)`（自动适配刘海屏与不同缩放），胶囊的**垂直中线**对齐 `NSMaxY(screen.frame) - menuBarHeight`，即系统菜单栏底边；水平居中于该屏幕。每次换屏/切换前台 App 都会重算。
 - 安装 / 卸载 / 自检 / 静态检查：`scripts/install.sh`、`scripts/uninstall.sh`、`scripts/doctor.sh`、`scripts/check.sh`
 
 ## 目录结构
