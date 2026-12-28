@@ -56,7 +56,7 @@ cd MyIsland
 ./scripts/install.sh        # 编译 universal 二进制 → 安装到 /Applications → 注册 LaunchAgent
 ```
 
-依赖：macOS 13+，Xcode Command Line Tools（提供 `clang`）。**不需要 Homebrew，不需要 SketchyBar。** 安装脚本只负责编译、放入 `/Applications` 并启动；开机自启由 App 内菜单注册，不再写 LaunchAgent。
+依赖：macOS 13+，Xcode Command Line Tools（提供 `clang`）。**不需要 Homebrew，不需要 SketchyBar。** 构建脚本优先使用固定自签名证书签名（避免每次重建丢失辅助功能授权），证书不存在时退回 ad-hoc。 安装脚本只负责编译、放入 `/Applications` 并启动；开机自启由 App 内菜单注册，不再写 LaunchAgent。
 
 自检：
 

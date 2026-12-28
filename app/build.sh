@@ -26,5 +26,15 @@ cp "$SRC_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/assets/myisland-icon.icns" "$APP_DIR/Contents/Resources/myisland-icon.icns"
 cp "$ROOT/assets/myisland-icon.png" "$APP_DIR/Contents/Resources/myisland-icon.png"
 
-codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 || true
+# Sign with a stable identity when available: ad-hoc signatures change cdhash on
+# every build, which makes macOS treat the app as new and drops its Accessibility
+# grant. A fixed certificate keeps the designated requirement stable.
+IDENTITY="${MYISLAND_SIGN_IDENTITY:-MyIsland Local Signing}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
+  codesign --force --deep --sign "$IDENTITY" --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 \
+    && echo "==> Signed with: $IDENTITY"
+else
+  codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 || true
+  echo "==> Signed ad-hoc (Accessibility must be re-granted after each rebuild)"
+fi
 echo "==> Installed $APP_DIR"

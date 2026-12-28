@@ -36,3 +36,43 @@
 - 文字测量加 10pt 余量，仅在达到最大宽度时才允许截断。
 - 稳定签名（自签名证书固定 DR）待做；在那之前每次重新构建都需要重新授权一次，
   所以不要在已授权后无谓地重签/重启。
+
+
+## 2026-12-28 追加：ad-hoc 签名导致辅助功能授权反复失效
+
+**症状**：每次重新构建后，系统设置里 MyIsland 的辅助功能授权消失，需要重新勾选；
+窗口标题读取返回 null（`windowTitle=(null)`）。
+
+**原因**：`codesign --sign -` 是 ad-hoc 签名，designated requirement 绑定的是 cdhash。
+任何一次重新编译都会改变 cdhash，TCC 视为全新 App，之前的授权作废。
+
+**修复**：使用固定自签名证书签名。
+
+```bash
+# 证书与私钥存放于 ~/.myisland-signing（不入库）
+openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+  -keyout key.pem -out cert.pem -subj "/CN=MyIsland Local Signing" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -out cert.p12 -inkey key.pem -in cert.pem -passout pass:myisland
+security import cert.p12 -k ~/Library/Keychains/login.keychain-db -P myisland -T /usr/bin/codesign -A
+security add-trusted-cert -r trustRoot -p codeSign \
+  -k ~/Library/Keychains/login.keychain-db cert.pem
+```
+
+`app/build.sh` 会优先使用该证书签名，降级时才回到 ad-hoc。验证：
+
+```text
+designated => identifier "com.myisland.app" and certificate leaf = H"a2b91847…"
+```
+
+指定要求基于证书而非 cdhash，之后重新构建不再需要重新授权（只需授权一次）。
+
+## 2026-12-28 追加：媒体态卡死与按钮无响应
+
+**媒体态卡死**：v4.4.1 只在检测到播放时置真，没有可靠清除路径，播过一次视频后所有 App 都带控制条。
+改为每次刷新重算「当前有输出 或 距最后一次输出不足 60 秒」，并为宽限期结束安排一次性复查。
+
+**按钮无响应**：`CGEventPost` 合成媒体键需要辅助功能信任，MyIsland 没有，事件被丢弃。
+改为优先 `MRMediaRemoteSendCommand`（发送不需要该权限），失败才退回媒体键；
+按钮实现 `acceptsFirstMouse`，非激活面板首击也生效。
