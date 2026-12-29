@@ -12,14 +12,17 @@ VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 
 mkdir -p "$BUILD"
 # Universal binary: Apple Silicon + Intel, one bundle for both.
-clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
+# Pin the deployment target. Without it, clang stamps this Mac's OS into
+# LC_BUILD_VERSION, and older Intel Macs refuse to launch with a prohibition icon.
+DEPLOY=(-mmacosx-version-min=13.0)
+clang -fobjc-arc -O2 -arch arm64 -arch x86_64 "${DEPLOY[@]}" \
   -framework AppKit -framework QuartzCore -framework ServiceManagement -framework CoreAudio -framework AudioToolbox -framework CoreImage \
   "$SRC_DIR/MyIsland.m" "$SRC_DIR/MIMedia.m" "$SRC_DIR/MISession.m" "$SRC_DIR/MIGlow.m" -o "$BUILD/MyIsland"
 lipo -info "$BUILD/MyIsland"
 # Now Playing helper: universal dylib loaded by /usr/bin/perl.
-clang -dynamiclib -fobjc-arc -O2 -arch arm64 -framework Foundation \
+clang -dynamiclib -fobjc-arc -O2 -arch arm64 "${DEPLOY[@]}" -framework Foundation \
   "$SRC_DIR/nowplaying_helper.m" -o "$BUILD/MyIslandNowPlaying.arm64.dylib"
-clang -dynamiclib -fobjc-arc -O2 -arch x86_64 -framework Foundation \
+clang -dynamiclib -fobjc-arc -O2 -arch x86_64 "${DEPLOY[@]}" -framework Foundation \
   "$SRC_DIR/nowplaying_helper.m" -o "$BUILD/MyIslandNowPlaying.x86_64.dylib"
 lipo -create "$BUILD/MyIslandNowPlaying.arm64.dylib" "$BUILD/MyIslandNowPlaying.x86_64.dylib" \
   -output "$BUILD/MyIslandNowPlaying.dylib"
