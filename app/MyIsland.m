@@ -316,26 +316,29 @@ static NSArray *MIClosedGradient(NSArray<NSColor *> *keys) {
   return stops;
 }
 
-// Soft iridescence: blue, violet, rose, warm light, then back.
-// The path turns around instead of crossing green, so the ring never goes muddy.
-// Rotated so the first colour sits near the icon's strongest hue.
-static NSArray<NSColor *> *MIIridescentKeys(CGFloat anchor) {
-  CGFloat hues[] = { 0.58, 0.66, 0.75, 0.91, 0.05, 0.91, 0.75, 0.66 };
-  NSInteger best = 0;
-  CGFloat bestDist = 1;
-  for (NSInteger i = 0; i < 8; i++) {
-    CGFloat d = MIHueDistance(hues[i], anchor);
-    if (d < bestDist) { bestDist = d; best = i; }
-  }
-  NSMutableArray *keys = [NSMutableArray array];
-  for (NSInteger n = 0; n < 8; n++) {
-    CGFloat hue = hues[(best + n) % 8];
-    [keys addObject:MIGlowSwatch(hue, 0.50, 0.98)];
-  }
-  return keys;
+// A colourless icon still needs its own family, otherwise every dark app
+// lands on the same blue-and-magenta ring.
+static CGFloat MIHueFromSeed(NSString *seed) {
+  NSUInteger hash = 5381;
+  for (NSUInteger i = 0; i < seed.length; i++) hash = hash * 33u + [seed characterAtIndex:i];
+  hash ^= hash >> 16;
+  hash *= 0x85ebca6b;
+  hash ^= hash >> 13;
+  // Separate families, so two dark icons do not both land in violet.
+  static const CGFloat families[] = { 0.02, 0.09, 0.16, 0.34, 0.46, 0.56, 0.63, 0.74, 0.84, 0.93 };
+  return families[hash % 10];
 }
 
-- (NSArray *)adaptiveRimColorsFromImage:(NSImage *)image {
+static NSArray<NSColor *> *MINeighborKeys(CGFloat hue) {
+  return @[
+    MIGlowSwatch(hue - 0.07, 0.50, 0.98),
+    MIGlowSwatch(hue - 0.02, 0.46, 1.00),
+    MIGlowSwatch(hue + 0.04, 0.52, 0.98),
+    MIGlowSwatch(hue + 0.08, 0.48, 0.96),
+  ];
+}
+
+- (NSArray *)adaptiveRimColorsFromImage:(NSImage *)image seed:(NSString *)seed {
   if (!image) return nil;
   // 48px keeps a small accent that 20px used to crush into black.
   const NSInteger side = 48;
@@ -412,28 +415,9 @@ static NSArray<NSColor *> *MIIridescentKeys(CGFloat anchor) {
 
   NSArray<NSColor *> *keys = nil;
   if (clusters == 0) {
-    // Black, white, or grey icon: the soft spectrum, started from the icon's
-    // own light and dark layout so two colourless apps do not match.
-    CGFloat seed = 0;
-    NSInteger seen = 0;
-    for (NSInteger y = 0; y < side; y += 3) {
-      for (NSInteger x = 0; x < side; x += 3) {
-        NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
-        if (!c || c.alphaComponent < 0.4) continue;
-        seed += (c.redComponent * 0.3 + c.greenComponent * 0.5 + c.blueComponent * 0.2) * (x + 1);
-        seen++;
-      }
-    }
-    keys = MIIridescentKeys(seen ? fmod(seed / seen, 1.0) : 0.62);
+    keys = MINeighborKeys(MIHueFromSeed(seed.length ? seed : @"MyIsland"));
   } else if (clusters == 1 || (clusters == 2 && MIHueDistance(clusterHue[0], clusterHue[1]) < 0.14)) {
-    // One family: walk neighbouring hues so the ring stays in the same colour domain.
-    CGFloat h = clusterHue[0];
-    keys = @[
-      MIGlowSwatch(h - 0.07, 0.50, 0.98),
-      MIGlowSwatch(h - 0.02, 0.46, 1.00),
-      MIGlowSwatch(h + 0.04, 0.52, 0.98),
-      MIGlowSwatch(h + 0.08, 0.48, 0.96),
-    ];
+    keys = MINeighborKeys(clusterHue[0]);
   } else if (clusters == 2) {
     // Two colours far enough apart: hold each on one side and bridge them softly.
     CGFloat h1 = clusterHue[0], h2 = clusterHue[1];
@@ -445,12 +429,28 @@ static NSArray<NSColor *> *MIIridescentKeys(CGFloat anchor) {
       MIGlowSwatch(h1, 0.54, 0.98),
       MIGlowSwatch(bridge, 0.40, 1.00),
       MIGlowSwatch(h2, 0.52, 0.98),
-      MIGlowSwatch(bridge + 0.5, 0.38, 0.98),
     ];
   } else {
-    // Many unrelated hues, like a browser icon: a designed iridescent set,
-    // turned toward the strongest colour instead of stitching the raw swatches.
-    keys = MIIridescentKeys(clusterHue[0]);
+    // Several hues: keep the strongest, plus the strongest one far enough from it.
+    // That stays tied to this icon without turning the ring into a rainbow.
+    NSInteger second = -1;
+    for (NSInteger i = 1; i < clusters; i++) {
+      if (MIHueDistance(clusterHue[0], clusterHue[i]) >= 0.14) { second = i; break; }
+    }
+    if (second < 0) {
+      keys = MINeighborKeys(clusterHue[0]);
+    } else {
+      CGFloat h1 = clusterHue[0], h2 = clusterHue[second];
+      CGFloat dh = h2 - h1;
+      if (dh > 0.5) dh -= 1;
+      if (dh < -0.5) dh += 1;
+      CGFloat bridge = h1 + dh * 0.5;
+      keys = @[
+        MIGlowSwatch(h1, 0.54, 0.98),
+        MIGlowSwatch(bridge, 0.40, 1.00),
+        MIGlowSwatch(h2, 0.52, 0.98),
+      ];
+    }
   }
   return MIClosedGradient(keys);
 }
@@ -464,7 +464,8 @@ static NSArray<NSColor *> *MIIridescentKeys(CGFloat anchor) {
                    media ? self.media.session.artworkPath : nil];
   if ([key isEqualToString:self.rimColorKey]) return;
   self.rimColorKey = key;
-  NSArray *colors = [self adaptiveRimColorsFromImage:image];
+  NSString *seed = source.bundleIdentifier ?: front.bundleIdentifier ?: @"MyIsland";
+  NSArray *colors = [self adaptiveRimColorsFromImage:image seed:seed];
   if (colors.count) self.rim.colors = colors;
   NSMutableArray<NSColor *> *palette = [NSMutableArray array];
   for (id cg in colors) [palette addObject:[NSColor colorWithCGColor:(__bridge CGColorRef)cg]];
