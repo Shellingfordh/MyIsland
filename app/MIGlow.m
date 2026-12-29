@@ -2,30 +2,31 @@
 #import <QuartzCore/QuartzCore.h>
 #import <stdlib.h>
 
-static const CGFloat kGlowPad = 12.0;       // fade reaches transparent before this edge
+static const CGFloat kGlowPad = 16.0;       // fade reaches transparent before this edge
 static const CGFloat kRimWidth = 1.5;
-static const CGFloat kHaloFade = 9.0;       // points from the pill edge out to nothing
-static const CGFloat kHaloSigma = 2.2;      // points; light stays close to the edge
+static const CGFloat kHaloFade = 13.0;      // points from the pill edge out to nothing
+static const CGFloat kHaloSigma = 3.6;      // points; soft falloff after the bright shoulder
+static const CGFloat kHaloShoulder = 1.6;   // points that stay bright just outside the edge
 static const CFTimeInterval kSweepPeriod = 8.0;
 static const CFTimeInterval kBreathPeriod = 3.6;
 
 static NSArray<NSColor *> *MIDefaultPalette(void) {
-  // A short spectrum, used only when the icon or cover has no colour of its own.
+  // Soft blue, violet, rose, and warm light. Used when there is no colour to sample.
   return @[
-    [NSColor colorWithHue:0.55 saturation:0.72 brightness:1 alpha:1],
-    [NSColor colorWithHue:0.72 saturation:0.62 brightness:1 alpha:1],
-    [NSColor colorWithHue:0.92 saturation:0.58 brightness:1 alpha:1],
-    [NSColor colorWithHue:0.08 saturation:0.70 brightness:1 alpha:1],
-    [NSColor colorWithHue:0.42 saturation:0.55 brightness:1 alpha:1],
+    [NSColor colorWithHue:0.58 saturation:0.50 brightness:0.98 alpha:1],
+    [NSColor colorWithHue:0.70 saturation:0.46 brightness:0.98 alpha:1],
+    [NSColor colorWithHue:0.90 saturation:0.42 brightness:1.00 alpha:1],
+    [NSColor colorWithHue:0.06 saturation:0.48 brightness:1.00 alpha:1],
+    [NSColor colorWithHue:0.48 saturation:0.40 brightness:0.98 alpha:1],
   ];
 }
 
-// Colours that glow on a dark desktop: keep them bright and saturated.
+// Keep sampled light bright enough to read, without pushing every hue to neon.
 static NSColor *MIGlowTone(NSColor *color) {
   NSColor *c = [color colorUsingColorSpace:NSColorSpace.genericRGBColorSpace] ?: color;
   CGFloat h = 0, s = 0, b = 0, a = 0;
   [c getHue:&h saturation:&s brightness:&b alpha:&a];
-  return [NSColor colorWithHue:h saturation:MIN(1, MAX(s, 0.68)) brightness:MIN(1, MAX(b, 0.94)) alpha:1];
+  return [NSColor colorWithHue:h saturation:MIN(0.72, MAX(s, 0.36)) brightness:MIN(1, MAX(b, 0.90)) alpha:1];
 }
 
 static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
@@ -39,9 +40,22 @@ static NSColor *MIPaletteColor(NSArray<NSColor *> *palette, CGFloat t) {
   NSInteger i = (NSInteger)floor(x) % (NSInteger)palette.count;
   NSInteger j = (i + 1) % (NSInteger)palette.count;
   CGFloat f = x - floor(x);
-  // Smooth the step so neighbouring hues blend instead of banding.
   f = f * f * (3 - 2 * f);
-  return [palette[i] blendedColorWithFraction:f ofColor:palette[j]] ?: palette[i];
+  NSColor *a = [palette[i] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace] ?: palette[i];
+  NSColor *b = [palette[j] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace] ?: palette[j];
+  CGFloat h1 = 0, s1 = 0, v1 = 0, a1 = 0, h2 = 0, s2 = 0, v2 = 0, a2 = 0;
+  // Blend along the short way around the hue circle. An RGB mix of blue and
+  // amber goes grey in the middle.
+  [a getHue:&h1 saturation:&s1 brightness:&v1 alpha:&a1];
+  [b getHue:&h2 saturation:&s2 brightness:&v2 alpha:&a2];
+  if (s1 < 0.02 && s2 < 0.02) return [a blendedColorWithFraction:f ofColor:b] ?: a;
+  CGFloat dh = h2 - h1;
+  if (dh > 0.5) dh -= 1;
+  if (dh < -0.5) dh += 1;
+  CGFloat h = h1 + dh * f;
+  if (h < 0) h += 1;
+  if (h >= 1) h -= 1;
+  return [NSColor colorWithHue:h saturation:s1 + (s2 - s1) * f brightness:v1 + (v2 - v1) * f alpha:1];
 }
 
 @interface MIGlow ()
@@ -315,7 +329,10 @@ static NSColor *MIPaletteColor(NSArray<NSColor *> *palette, CGFloat t) {
       if (outside <= 0.02) continue;
       CGFloat distPt = dist[y * w + x] / scale;
       if (distPt >= kHaloFade) continue;
-      CGFloat fade = exp(-distPt / kHaloSigma);
+      // The pill covers the innermost pixels, so hold the light for a short
+      // shoulder. Otherwise only the faint tail is left outside the edge.
+      CGFloat lit = distPt <= kHaloShoulder ? 0 : distPt - kHaloShoulder;
+      CGFloat fade = exp(-lit / kHaloSigma);
       CGFloat tail = 1.0 - distPt / kHaloFade;
       tail = tail * tail * (3.0 - 2.0 * tail);
       CGFloat pxp = ((CGFloat)x + 0.5) / scale;

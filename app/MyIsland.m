@@ -268,9 +268,77 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   MIApplyContinuousCorner(self.glass.layer, inner);
 }
 
+static CGFloat MIHueDistance(CGFloat a, CGFloat b) {
+  CGFloat d = fabs(a - b);
+  return MIN(d, 1.0 - d);
+}
+
+static CGFloat MIWrapHue(CGFloat hue) {
+  hue = fmod(hue, 1.0);
+  return hue < 0 ? hue + 1.0 : hue;
+}
+
+// Light that sits on glass: bright, but not poster-paint saturated.
+static NSColor *MIGlowSwatch(CGFloat hue, CGFloat saturation, CGFloat brightness) {
+  return [NSColor colorWithHue:MIWrapHue(hue)
+                    saturation:MIN(0.70, MAX(0.38, saturation))
+                    brightness:MIN(1.0, MAX(0.92, brightness))
+                         alpha:1];
+}
+
+static NSColor *MIBlendHue(NSColor *from, NSColor *to, CGFloat t) {
+  NSColor *a = [from colorUsingColorSpace:NSColorSpace.genericRGBColorSpace] ?: from;
+  NSColor *b = [to colorUsingColorSpace:NSColorSpace.genericRGBColorSpace] ?: to;
+  CGFloat h1 = 0, s1 = 0, v1 = 0, a1 = 0, h2 = 0, s2 = 0, v2 = 0, a2 = 0;
+  [a getHue:&h1 saturation:&s1 brightness:&v1 alpha:&a1];
+  [b getHue:&h2 saturation:&s2 brightness:&v2 alpha:&a2];
+  CGFloat dh = h2 - h1;
+  if (dh > 0.5) dh -= 1;
+  if (dh < -0.5) dh += 1;
+  // Smoothstep keeps the turn into the next colour from looking like a corner.
+  CGFloat f = t * t * (3 - 2 * t);
+  return MIGlowSwatch(h1 + dh * f, s1 + (s2 - s1) * f, v1 + (v2 - v1) * f);
+}
+
+// A closed ring of key colours, filled in so neighbouring stops stay close.
+static NSArray *MIClosedGradient(NSArray<NSColor *> *keys) {
+  if (keys.count < 2) return keys;
+  NSMutableArray *stops = [NSMutableArray array];
+  NSInteger steps = 3;
+  for (NSUInteger i = 0; i < keys.count; i++) {
+    NSColor *from = keys[i];
+    NSColor *to = keys[(i + 1) % keys.count];
+    for (NSInteger s = 0; s < steps; s++) {
+      [stops addObject:(id)MIBlendHue(from, to, (CGFloat)s / steps).CGColor];
+    }
+  }
+  [stops addObject:stops.firstObject];
+  return stops;
+}
+
+// Soft iridescence: blue, violet, rose, warm light, then back.
+// The path turns around instead of crossing green, so the ring never goes muddy.
+// Rotated so the first colour sits near the icon's strongest hue.
+static NSArray<NSColor *> *MIIridescentKeys(CGFloat anchor) {
+  CGFloat hues[] = { 0.58, 0.66, 0.75, 0.91, 0.05, 0.91, 0.75, 0.66 };
+  NSInteger best = 0;
+  CGFloat bestDist = 1;
+  for (NSInteger i = 0; i < 8; i++) {
+    CGFloat d = MIHueDistance(hues[i], anchor);
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  NSMutableArray *keys = [NSMutableArray array];
+  for (NSInteger n = 0; n < 8; n++) {
+    CGFloat hue = hues[(best + n) % 8];
+    [keys addObject:MIGlowSwatch(hue, 0.50, 0.98)];
+  }
+  return keys;
+}
+
 - (NSArray *)adaptiveRimColorsFromImage:(NSImage *)image {
   if (!image) return nil;
-  const NSInteger side = 20;
+  // 48px keeps a small accent that 20px used to crush into black.
+  const NSInteger side = 48;
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                                                                pixelsWide:side
                                                                pixelsHigh:side
@@ -290,63 +358,101 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
            fraction:1.0];
   [NSGraphicsContext restoreGraphicsState];
 
-  // One colour per hue sector, strongest first, then placed back in hue order
-  // so the ring changes colour smoothly instead of jumping.
-  NSColor *sector[10] = { nil };
-  CGFloat weight[10] = { 0 };
+  CGFloat weight[12] = { 0 };
+  CGFloat hueSum[12] = { 0 };
+  CGFloat total = 0;
   for (NSInteger y = 0; y < side; y++) {
     for (NSInteger x = 0; x < side; x++) {
       NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
       if (!c || c.alphaComponent < 0.4) continue;
       CGFloat h = 0, s = 0, b = 0, a = 0;
       [c getHue:&h saturation:&s brightness:&b alpha:&a];
-      if (b < 0.16 || s < 0.14) continue;
-      NSInteger i = MIN(9, (NSInteger)(h * 10.0));
+      if (b < 0.18 || s < 0.16) continue;
+      NSInteger i = MIN(11, (NSInteger)(h * 12.0));
       CGFloat w = s * b;
-      if (w > weight[i]) { weight[i] = w; sector[i] = c; }
+      weight[i] += w;
+      hueSum[i] += h * w;
+      total += w;
     }
   }
-  NSInteger order[10];
-  NSInteger found = 0;
-  for (NSInteger i = 0; i < 10; i++) if (sector[i]) order[found++] = i;
-  for (NSInteger i = 0; i < found; i++) {
-    for (NSInteger j = i + 1; j < found; j++) {
-      if (weight[order[j]] > weight[order[i]]) {
-        NSInteger swap = order[i]; order[i] = order[j]; order[j] = swap;
+
+  // Merge neighbouring hue bins into clusters, strongest first.
+  NSInteger clusterBin[12];
+  CGFloat clusterHue[12];
+  CGFloat clusterWeight[12];
+  NSInteger clusters = 0;
+  for (NSInteger i = 0; i < 12; i++) {
+    if (weight[i] < total * 0.08 || weight[i] < 1.2) continue;
+    CGFloat hue = hueSum[i] / weight[i];
+    NSInteger found = -1;
+    for (NSInteger c = 0; c < clusters; c++) {
+      if (MIHueDistance(clusterHue[c], hue) < 0.09) { found = c; break; }
+    }
+    if (found < 0) {
+      clusterBin[clusters] = i;
+      clusterHue[clusters] = hue;
+      clusterWeight[clusters] = weight[i];
+      clusters++;
+    } else {
+      clusterWeight[found] += weight[i];
+      if (weight[i] > weight[clusterBin[found]]) {
+        clusterBin[found] = i;
+        clusterHue[found] = hue;
       }
     }
   }
-  NSInteger keep = MIN(found, 5);
-  for (NSInteger i = 0; i < keep; i++) {
-    for (NSInteger j = i + 1; j < keep; j++) {
-      if (order[j] < order[i]) { NSInteger swap = order[i]; order[i] = order[j]; order[j] = swap; }
+  for (NSInteger i = 0; i < clusters; i++) {
+    for (NSInteger j = i + 1; j < clusters; j++) {
+      if (clusterWeight[j] > clusterWeight[i]) {
+        CGFloat tw = clusterWeight[i]; clusterWeight[i] = clusterWeight[j]; clusterWeight[j] = tw;
+        CGFloat th = clusterHue[i]; clusterHue[i] = clusterHue[j]; clusterHue[j] = th;
+      }
     }
   }
-  NSMutableArray *picked = [NSMutableArray array];
-  for (NSInteger i = 0; i < keep; i++) [picked addObject:sector[order[i]]];
 
-  // A flat or single-colour image still gets its own spectrum, anchored on
-  // whatever hue it does have, so two apps do not share one fixed combination.
-  if (picked.count < 3) {
-    CGFloat h = 0.58, s = 0.7, b = 0.9, a = 1;
-    if (picked.count) {
-      NSColor *base = [picked.firstObject colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
-      [base getHue:&h saturation:&s brightness:&b alpha:&a];
+  NSArray<NSColor *> *keys = nil;
+  if (clusters == 0) {
+    // Black, white, or grey icon: the soft spectrum, started from the icon's
+    // own light and dark layout so two colourless apps do not match.
+    CGFloat seed = 0;
+    NSInteger seen = 0;
+    for (NSInteger y = 0; y < side; y += 3) {
+      for (NSInteger x = 0; x < side; x += 3) {
+        NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+        if (!c || c.alphaComponent < 0.4) continue;
+        seed += (c.redComponent * 0.3 + c.greenComponent * 0.5 + c.blueComponent * 0.2) * (x + 1);
+        seen++;
+      }
     }
-    [picked removeAllObjects];
-    CGFloat shifts[] = { -0.10, 0.0, 0.09, 0.22, 0.38 };
-    for (NSUInteger n = 0; n < 5; n++) {
-      CGFloat hue = h + shifts[n];
-      if (hue < 0) hue += 1;
-      if (hue > 1) hue -= 1;
-      [picked addObject:[NSColor colorWithHue:hue saturation:MIN(1, MAX(s, 0.62))
-                                   brightness:MIN(1, MAX(b, 0.92)) alpha:1]];
-    }
+    keys = MIIridescentKeys(seen ? fmod(seed / seen, 1.0) : 0.62);
+  } else if (clusters == 1 || (clusters == 2 && MIHueDistance(clusterHue[0], clusterHue[1]) < 0.14)) {
+    // One family: walk neighbouring hues so the ring stays in the same colour domain.
+    CGFloat h = clusterHue[0];
+    keys = @[
+      MIGlowSwatch(h - 0.07, 0.50, 0.98),
+      MIGlowSwatch(h - 0.02, 0.46, 1.00),
+      MIGlowSwatch(h + 0.04, 0.52, 0.98),
+      MIGlowSwatch(h + 0.08, 0.48, 0.96),
+    ];
+  } else if (clusters == 2) {
+    // Two colours far enough apart: hold each on one side and bridge them softly.
+    CGFloat h1 = clusterHue[0], h2 = clusterHue[1];
+    CGFloat dh = h2 - h1;
+    if (dh > 0.5) dh -= 1;
+    if (dh < -0.5) dh += 1;
+    CGFloat bridge = h1 + dh * 0.5;
+    keys = @[
+      MIGlowSwatch(h1, 0.54, 0.98),
+      MIGlowSwatch(bridge, 0.40, 1.00),
+      MIGlowSwatch(h2, 0.52, 0.98),
+      MIGlowSwatch(bridge + 0.5, 0.38, 0.98),
+    ];
+  } else {
+    // Many unrelated hues, like a browser icon: a designed iridescent set,
+    // turned toward the strongest colour instead of stitching the raw swatches.
+    keys = MIIridescentKeys(clusterHue[0]);
   }
-  NSMutableArray *out = [NSMutableArray array];
-  for (NSColor *c in picked) [out addObject:(id)c.CGColor];
-  [out addObject:out.firstObject];
-  return out;
+  return MIClosedGradient(keys);
 }
 
 - (void)refreshRimColors {
