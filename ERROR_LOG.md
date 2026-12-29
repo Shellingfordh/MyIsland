@@ -76,3 +76,16 @@ designated => identifier "com.myisland.app" and certificate leaf = H"a2b91847…
 **按钮无响应**：`CGEventPost` 合成媒体键需要辅助功能信任，MyIsland 没有，事件被丢弃。
 改为优先 `MRMediaRemoteSendCommand`（发送不需要该权限），失败才退回媒体键；
 按钮实现 `acceptsFirstMouse`，非激活面板首击也生效。
+
+## 2026-12-29 追加：Chrome 播 Spotify 拿不到播放状态
+
+**症状**：Chrome 打开 Spotify Web Player 并播放时，胶囊不进入媒体态，播放/暂停图标也不跟页面对齐。
+
+**原因**：v4.9.3 起媒体态只信页面 JS。探测脚本只查 `document.querySelectorAll('video,audio')`。
+Spotify 网页播放器没有这两个元素（实测 `querySelectorAll` 长度为 0），脚本恒返回 `N`，
+于是 `pageMediaState=0`，即使 Chrome 窗口标题已经带 `Audio playing`、CoreAudio 也显示在出声。
+曲目页标题通常是「歌名 • 艺人」，也不含 `spotify`，标题通道同样接不住。
+
+**修复**：探测同时扫 open shadow root；没有媒体元素时改读
+`[data-testid=control-button-playpause]` / `.ytp-play-button` 的 aria-label 或 title。
+窗口标题含 `Audio playing` 时保持轮询。不要把页面上所有「Play xxx」按钮当成播放态。

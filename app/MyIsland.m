@@ -321,7 +321,8 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   dispatch_once(&once, ^{
     patterns = @[ @"youtube", @"哔哩哔哩", @"bilibili", @"netflix", @"spotify",
                   @"爱奇艺", @"腾讯视频", @"优酷", @"网易云音乐", @"qq音乐",
-                  @"apple music", @"soundcloud", @"twitch", @"抖音", @"西瓜视频" ];
+                  @"apple music", @"soundcloud", @"twitch", @"抖音", @"西瓜视频",
+                  @"audio playing" ];
   });
   NSString *lower = title.lowercaseString;
   for (NSString *p in patterns) if ([lower containsString:p]) return YES;
@@ -550,9 +551,23 @@ static void MIPostMediaKey(int key, BOOL down) {
 - (BOOL)togglePlaybackViaBrowser {
   NSRunningApplication *browser = [self chromiumBrowser];
   if (!browser) return NO;
-  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio');"
+  NSString *js = @"(function(){"
+                  "function collect(r,a){if(!r||!r.querySelectorAll)return;"
+                  "var n=r.querySelectorAll('video,audio');for(var i=0;i<n.length;i++)a.push(n[i]);"
+                  "var all=r.querySelectorAll('*');for(var j=0;j<all.length;j++){if(all[j].shadowRoot)collect(all[j].shadowRoot,a);}}"
+                  "function findBtn(r){if(!r||!r.querySelector)return null;"
+                  "var b=r.querySelector('[data-testid=control-button-playpause],.ytp-play-button');if(b)return b;"
+                  "var all=r.querySelectorAll('*');for(var j=0;j<all.length;j++){if(all[j].shadowRoot){var f=findBtn(all[j].shadowRoot);if(f)return f;}}return null;}"
+                  "var m=[];collect(document,m);"
                   "for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended){m[i].pause();return 'S'}}"
-                  "if(m.length){m[0].play();return 'P'}return 'N'})()";
+                  "if(m.length){for(var k=0;k<m.length;k++){if(!m[k].ended){m[k].play();return 'P'}}}"
+                  "var btn=document.querySelector('[data-testid=control-button-playpause],.ytp-play-button')||findBtn(document);"
+                  "if(!btn)return 'N';"
+                  "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||'')+'').trim();"
+                  "btn.click();"
+                  "if(/^(pause|暂停|暫停)/i.test(lab))return 'S';"
+                  "if(/^(play|播放)/i.test(lab))return 'P';"
+                  "return 'S'})()";
   NSString *script = [NSString stringWithFormat:
     @"tell application \"%@\"\n"
      "  repeat with w in windows\n"
@@ -720,14 +735,31 @@ static void MIPostMediaKey(int key, BOOL down) {
   NSRunningApplication *browser = [self chromiumBrowser];
   if (!browser) { self.browserStateTrusted = NO; return; }
   NSString *appName = browser.localizedName ?: @"Google Chrome";
-  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio'),best=null;"
+  // YouTube 等站点把 <video> 放在文档里；Spotify Web Player 没有可查询的
+  // video/audio，播放态只写在底部控制条的 aria-label（Pause=在播，Play=暂停）。
+  NSString *js = @"(function(){"
+                  "function mediaState(root){if(!root||!root.querySelectorAll)return '';"
+                  "var m=root.querySelectorAll('video,audio'),best=null;"
                   "for(var i=0;i<m.length;i++){var e=m[i];"
                   "if(e.ended)continue;"
                   "if(!(e.readyState>0||e.duration>0))continue;"
                   "if(!best||(e.duration||0)>(best.duration||0))best=e}"
-                  "if(!best)return 'N';"
-                  "if(best.duration>0&&best.duration<5)return 'N';"   // 页面里的短预览/广告不算
-                  "return best.paused?'S':'P'})()";
+                  "if(!best)return '';"
+                  "if(best.duration>0&&best.duration<5)return 'N';"
+                  "return best.paused?'S':'P'}"
+                  "function btnState(root){if(!root||!root.querySelector)return '';"
+                  "var btn=root.querySelector('[data-testid=control-button-playpause],.ytp-play-button');"
+                  "if(!btn)return '';"
+                  "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||btn.getAttribute('data-title-no-tooltip')||'')+'').trim();"
+                  "if(/^(pause|暂停|暫停)/i.test(lab))return 'P';"
+                  "if(/^(play|播放)/i.test(lab))return 'S';"
+                  "return ''}"
+                  "function walk(root){var s=mediaState(root);if(s)return s;s=btnState(root);if(s)return s;"
+                  "if(!root||!root.querySelectorAll)return '';"
+                  "var all=root.querySelectorAll('*');"
+                  "for(var j=0;j<all.length;j++){if(all[j].shadowRoot){s=walk(all[j].shadowRoot);if(s)return s;}}"
+                  "return ''}"
+                  "return walk(document)||'N'})()";
   // 只看每个窗口当前标签：几十上百个后台标签逐个问一遍会让一次探测拖到数秒，
   // 直接把轮询堵死。后台标签真有媒体在放时，音频输出标志会兜住媒体态。
   NSString *script = [NSString stringWithFormat:
@@ -791,6 +823,7 @@ static void MIPostMediaKey(int key, BOOL down) {
     NSInteger state = [code isEqualToString:@"P"] ? 2 : ([code isEqualToString:@"S"] ? 1 : 0);
     BOOL modeChanged = (state != self.pageMediaState);
     self.pageMediaState = state;
+    if (modeChanged) MILog(@"[MyIsland] page state=%@", code);
     if (state != 0) {
       BOOL playing = (state == 2);
       // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。

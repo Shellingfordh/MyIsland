@@ -30,15 +30,17 @@ cp "$ROOT/assets/myisland-icon.png" "$APP_DIR/Contents/Resources/myisland-icon.p
 # every build, which makes macOS treat the app as new and drops its Accessibility
 # grant. A fixed certificate keeps the designated requirement stable.
 IDENTITY="${MYISLAND_SIGN_IDENTITY:-MyIsland Local Signing}"
+# ad-hoc 不能带 com.apple.mediaremote.read：本机实测该受限 entitlement 会让
+# M 系列直接 SIGKILL（launchd 163）。Now Playing 读接口即使带上也不返回数据。
 if [ "$IDENTITY" = "adhoc" ]; then
   # 钥匙串不可用（未解锁/私钥访问被拦）时用 ad-hoc：不需要证书，构建不会卡住。
-  codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 \
+  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 \
     && echo "==> Signed ad-hoc (Accessibility must be re-granted after each rebuild)"
 elif security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
-  codesign --force --deep --sign "$IDENTITY" --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 \
+  codesign --force --deep --sign "$IDENTITY" "$APP_DIR" >/dev/null 2>&1 \
     && echo "==> Signed with: $IDENTITY"
 else
-  codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 || true
+  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
   echo "==> Signed ad-hoc (Accessibility must be re-granted after each rebuild)"
 fi
 echo "==> Installed $APP_DIR"
