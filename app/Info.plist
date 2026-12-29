@@ -14,6 +14,6 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>MyIsland 读取浏览器当前标签页的媒体播放状态，用于让播放/暂停图标和实际播放保持一致。</string>
+  <string>MyIsland 读取正在播放的浏览器或播放器状态与曲名，用于在切换应用后继续显示和控制当前媒体。</string>
 </dict>
 </plist>

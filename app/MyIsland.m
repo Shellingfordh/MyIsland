@@ -16,6 +16,7 @@
 
 static const CGFloat kPillHeight = 34.0;
 static const CGFloat kMediaPillHeight = 60.0;   // two rows: text + transport
+static const CGFloat kPillRimInset = 1.0;
 static const CGFloat kTextRowHeight = 30.0;
 static const CGFloat kButtonSize = 22.0;
 static const CGFloat kButtonGap = 10.0;
@@ -25,6 +26,31 @@ static const CGFloat kPillHPadding = 16.0;
 static const NSTimeInterval kMediaPauseHold = 300.0;  // 暂停后仍显示曲名，满 5 分钟再回到当前 App
 static NSString *const kAgentLabel = @"com.myisland.app";
 static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
+
+static void MIApplyContinuousCorner(CALayer *layer, CGFloat radius) {
+  if (!layer) return;
+  layer.cornerRadius = radius;
+  if (@available(macOS 10.15, *)) layer.cornerCurve = kCACornerCurveContinuous;
+  layer.masksToBounds = YES;
+}
+
+// Apple 连续圆角：有效半径 = min(请求半径, 宽/2, 高/2)。
+// 胶囊是请求半径达到短边一半时的特例。普通态和带控制的展开态高度都不够做成
+// iPhone 那种近 100pt 的展开卡片，所以两端半径必须是当前高度的一半。
+static CGFloat MIAppleCornerRadius(CGFloat requested, CGFloat width, CGFloat height) {
+  CGFloat maxR = MIN(width, height) / 2.0;
+  if (requested <= 0) return maxR;
+  return MIN(requested, maxR);
+}
+
+static CGFloat MIPillRadius(CGFloat width, CGFloat height) {
+  return MIAppleCornerRadius(height / 2.0, width, height);
+}
+
+// 同心圆角：内层半径 = 外层半径 - 内缩，再夹到内层短边一半。
+static CGFloat MIInnerCornerRadius(CGFloat outerRadius, CGFloat inset, CGFloat width, CGFloat height) {
+  return MIAppleCornerRadius(MAX(0, outerRadius - inset), width, height);
+}
 
 static void MILog(NSString *fmt, ...) {
   va_list ap; va_start(ap, fmt);
@@ -93,6 +119,9 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *watchedAudioObjects;
 @property(nonatomic, assign) BOOL nowPlayingActive;
 @property(nonatomic, assign) BOOL nowPlayingPaused;
+@property(nonatomic, assign) pid_t nowPlayingPID;
+@property(nonatomic, copy) NSString *nowPlayingBundle;
+@property(nonatomic, assign) BOOL nowPlayingProbeRunning;
 @property(nonatomic, assign) BOOL playbackPlaying;
 @property(nonatomic, assign) NSTimeInterval lastManualToggleAt;
 @property(nonatomic, assign) AXUIElementRef playerToggle;
@@ -105,7 +134,11 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) NSTimeInterval lastEnableAttemptAt;
 // 页面真实媒体状态：0 = 当前标签没有媒体元素，1 = 有但暂停，2 = 正在播放。
 @property(nonatomic, assign) NSInteger pageMediaState;
+@property(nonatomic, assign) NSInteger nativeMediaState;
+@property(nonatomic, assign) pid_t nativeSourcePID;
+@property(nonatomic, assign) BOOL nativeProbeRunning;
 @property(nonatomic, assign) BOOL lastLoggedMedia;
+@property(nonatomic, copy) NSString *rimColorKey;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -126,6 +159,19 @@ static void MILog(NSString *fmt, ...) {
 - (NSString *)browserPageProbeJS;
 - (void)clearMediaSession;
 - (void)armMediaPauseExpiry;
+- (void)pollNativePlayback;
+- (void)applyPillShapeWidth:(CGFloat)width height:(CGFloat)height;
+- (void)fetchNowPlayingHelper;
+- (void)applyNowPlayingCode:(NSString *)code pid:(pid_t)pid title:(NSString *)title artist:(NSString *)artist bundle:(NSString *)bundle;
+- (BOOL)nowPlayingIsPlaying;
+- (BOOL)scriptablePlayerRunning;
+- (void)refreshRimColors;
+- (NSRunningApplication *)mediaSourceApp;
+- (BOOL)appIsChromium:(NSRunningApplication *)app;
+- (NSString *)cgWindowTitleForPID:(pid_t)pid;
+- (BOOL)browserSessionActive;
+- (BOOL)nativeSessionActive;
+- (BOOL)pauseHoldActive:(NSTimeInterval)pausedAt;
 - (BOOL)enableBrowserAppleEventsJS;
 - (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles;
 @end
@@ -204,8 +250,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
   NSRect bounds = self.pill.contentView.bounds;
   self.rim.frame = bounds;
-  self.rim.cornerRadius = height / 2.0;
-  self.glass.layer.cornerRadius = (height - 2.0) / 2.0;
+  [self applyPillShapeWidth:width height:height];
 
   CGFloat labelW = MIN(textW, width - 2.0 * kPillHPadding);
   // Only truncate once the label really hits the width cap.
@@ -249,20 +294,16 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
   if ([self inMediaMode]) {
-    // Media bead: source icon + title. System Now Playing is unavailable on this
-    // macOS, so fall back to the page/window title (YouTube etc. put the track
-    // name there) and finally to the source app name.
-    // 后台播放时前台窗口标题已经是别的 App，不能拿来当曲名。
-    // 曲名取播放页 document.title，不跟当前焦点窗口/标签走。
-    NSRunningApplication *src = [self chromiumBrowser];
-    if (!src && self.audioPID > 0)
-      src = [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID];
-    if (!src) src = front;
-    NSString *title = self.mediaTitle.length ? self.mediaTitle
-                    : (self.nowPlayingText.length ? self.nowPlayingText
-                    : (src.localizedName ?: @"Playing"));
+    // 曲名跟播放会话走：Now Playing > 来源适配器标题 > 来源 App 名。
+    // 前台窗口标题在切走以后已经是别的 App，不能拿来当曲名。
+    NSRunningApplication *src = [self mediaSourceApp] ?: front;
+    NSString *title = nil;
+    if ([self nowPlayingIsPlaying] && self.nowPlayingText.length) title = self.nowPlayingText;
+    else if (self.mediaTitle.length) title = self.mediaTitle;
+    else if (self.nowPlayingText.length) title = self.nowPlayingText;
+    else title = src.localizedName ?: @"Playing";
     self.label.attributedStringValue =
-        [self contentWithIcon:(src ?: front).icon
+        [self contentWithIcon:src.icon
                         title:[@"🎵 " stringByAppendingString:title]];
   } else if (self.windowTitle.length) {
     self.label.attributedStringValue = [self contentWithIcon:front.icon title:self.windowTitle];
@@ -270,8 +311,170 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     self.label.attributedStringValue =
         [self contentWithIcon:front.icon title:front.localizedName ?: @"MyIsland"];
   }
+  [self refreshRimColors];
   [self layoutPill];
   [self updatePlayerStateTimer];
+}
+
+- (void)applyPillShapeWidth:(CGFloat)width height:(CGFloat)height {
+  CGFloat radius = MIPillRadius(width, height);
+  MIApplyContinuousCorner(self.pill.contentView.layer, radius);
+  MIApplyContinuousCorner(self.rim, radius);
+  NSRect glass = NSInsetRect(self.pill.contentView.bounds, kPillRimInset, kPillRimInset);
+  self.glass.frame = glass;
+  MIApplyContinuousCorner(self.glass.layer,
+                          MIInnerCornerRadius(radius, kPillRimInset, glass.size.width, glass.size.height));
+}
+
+- (NSArray *)adaptiveRimColorsFromImage:(NSImage *)image {
+  if (!image) return nil;
+  NSRect proposed = NSMakeRect(0, 0, 12, 12);
+  CGImageRef cg = [image CGImageForProposedRect:&proposed context:nil hints:nil];
+  if (!cg) return nil;
+  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                               pixelsWide:12
+                                                               pixelsHigh:12
+                                                            bitsPerSample:8
+                                                          samplesPerPixel:4
+                                                                 hasAlpha:YES
+                                                                 isPlanar:NO
+                                                           colorSpaceName:NSCalibratedRGBColorSpace
+                                                              bytesPerRow:0
+                                                             bitsPerPixel:0];
+  NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = ctx;
+  [image drawInRect:NSMakeRect(0, 0, 12, 12)
+           fromRect:NSZeroRect
+          operation:NSCompositingOperationCopy
+           fraction:1.0];
+  [NSGraphicsContext restoreGraphicsState];
+
+  CGFloat bestSat = -1, secondSat = -1;
+  NSColor *best = nil, *second = nil;
+  for (NSInteger y = 0; y < 12; y++) {
+    for (NSInteger x = 0; x < 12; x++) {
+      NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+      if (!c || c.alphaComponent < 0.4) continue;
+      CGFloat h = 0, s = 0, b = 0, a = 0;
+      [c getHue:&h saturation:&s brightness:&b alpha:&a];
+      if (b < 0.18 || s < 0.12) continue;
+      if (s > bestSat) {
+        second = best; secondSat = bestSat;
+        best = c; bestSat = s;
+      } else if (s > secondSat) {
+        second = c; secondSat = s;
+      }
+    }
+  }
+  if (!best) return nil;
+  NSColor *c1 = [best colorWithAlphaComponent:0.90];
+  NSColor *c2 = [(second ?: best) blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor];
+  NSColor *c3 = [best blendedColorWithFraction:0.45 ofColor:[NSColor colorWithRed:0.55 green:0.35 blue:1 alpha:1]];
+  return @[ (id)c1.CGColor, (id)c2.CGColor, (id)c3.CGColor, (id)c1.CGColor ];
+}
+
+- (void)refreshRimColors {
+  NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+  NSRunningApplication *src = [self inMediaMode] ? ([self mediaSourceApp] ?: front) : front;
+  NSImage *img = self.nowPlayingArtwork ?: src.icon;
+  NSString *key = [NSString stringWithFormat:@"%d|%@|%d",
+                   [self inMediaMode], src.bundleIdentifier ?: @"", (int)(img != nil)];
+  if (self.nowPlayingText.length) key = [key stringByAppendingFormat:@"|%@", self.nowPlayingText];
+  else if (self.mediaTitle.length) key = [key stringByAppendingFormat:@"|%@", self.mediaTitle];
+  if ([key isEqualToString:self.rimColorKey]) return;
+  self.rimColorKey = key;
+  NSArray *colors = [self adaptiveRimColorsFromImage:img];
+  if (colors.count) self.rim.colors = colors;
+}
+
+- (NSString *)cgWindowTitleForPID:(pid_t)pid {
+  if (pid <= 0) return nil;
+  CFArrayRef wins = CGWindowListCopyWindowInfo(
+      kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  if (!wins) return nil;
+  NSString *found = nil;
+  for (NSDictionary *w in (__bridge NSArray *)wins) {
+    NSNumber *owner = w[(id)kCGWindowOwnerPID];
+    NSNumber *layer = w[(id)kCGWindowLayer];
+    NSString *name = w[(id)kCGWindowName];
+    if (owner.intValue != pid || layer.integerValue != 0 || !name.length) continue;
+    found = name;
+    break;
+  }
+  CFRelease(wins);
+  return found;
+}
+
+- (BOOL)appIsChromium:(NSRunningApplication *)app {
+  NSString *bid = app.bundleIdentifier ?: @"";
+  for (NSString *b in @[ @"com.google.Chrome", @"com.google.Chrome.canary",
+                         @"com.microsoft.edgemac", @"com.brave.Browser",
+                         @"company.thebrowser.Browser" ]) {
+    if ([bid isEqualToString:b] || [bid hasPrefix:[b stringByAppendingString:@"."]]) return YES;
+  }
+  return NO;
+}
+
+- (BOOL)pauseHoldActive:(NSTimeInterval)pausedAt {
+  if (pausedAt <= 0) return YES;
+  return ([NSDate timeIntervalSinceReferenceDate] - pausedAt) < kMediaPauseHold;
+}
+
+- (BOOL)browserSessionActive {
+  if (!self.browserStateTrusted) return NO;
+  if (self.pageMediaState == 2) return YES;
+  if (self.pageMediaState == 1) return [self pauseHoldActive:self.mediaPausedAt];
+  return NO;
+}
+
+- (BOOL)nativeSessionActive {
+  if ([self nowPlayingIsPlaying]) return YES;
+  if (self.nativeMediaState == 2) return YES;
+  if (self.nativeMediaState == 1) return [self pauseHoldActive:self.mediaPausedAt];
+  if (self.nowPlayingActive && self.nowPlayingPaused) return [self pauseHoldActive:self.mediaPausedAt];
+  return NO;
+}
+
+- (BOOL)nowPlayingIsPlaying {
+  return self.nowPlayingActive && !self.nowPlayingPaused;
+}
+
+- (NSRunningApplication *)mediaSourceApp {
+  if ([self nowPlayingIsPlaying] && self.nowPlayingPID > 0) {
+    NSRunningApplication *app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.nowPlayingPID];
+    if (app) return app;
+  }
+  if ([self browserSessionActive] && self.pageMediaState == 2) {
+    NSRunningApplication *browser = [self chromiumBrowser];
+    if (browser) return browser;
+  }
+  if (self.nativeSourcePID > 0 && self.nativeMediaState == 2) {
+    NSRunningApplication *app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.nativeSourcePID];
+    if (app) return app;
+  }
+  if (self.nativeSourcePID > 0) {
+    NSRunningApplication *app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.nativeSourcePID];
+    if (app) return app;
+  }
+  if ([self browserSessionActive]) {
+    NSRunningApplication *browser = [self chromiumBrowser];
+    if (browser) return browser;
+  }
+  if (self.nowPlayingPID > 0) {
+    NSRunningApplication *app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.nowPlayingPID];
+    if (app) return app;
+  }
+  if (self.audioPID > 0) {
+    NSRunningApplication *app =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID];
+    if (app) return app;
+  }
+  return [self chromiumBrowser];
 }
 
 // 浏览器窗口是不是屏幕上最前面的普通窗口。NSWorkspace.frontmostApplication
@@ -295,15 +498,14 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 }
 
 // 媒体态跟播放会话走，不跟前台 App 走。
-// - 正在播放：无论切到哪个应用都显示曲名和控制条。
-// - 已暂停：继续显示，方便恢复；满 5 分钟再回到当前 App。
+// Now Playing / 原生播放器 / 浏览器会话任一成立即可。
+// Chrome 开着但页面没在播，不能挡住其它正在播放的软件。
 - (BOOL)inMediaMode {
-  if (self.browserStateTrusted) {
-    if (self.pageMediaState == 2) return YES;
-    if (self.pageMediaState == 1) {
-      if (self.mediaPausedAt <= 0) return YES;
-      return ([NSDate timeIntervalSinceReferenceDate] - self.mediaPausedAt) < kMediaPauseHold;
-    }
+  if ([self nativeSessionActive] || [self browserSessionActive]) return YES;
+  if (self.browserStateTrusted && self.pageMediaState == 0) {
+    NSRunningApplication *audio =
+        self.audioPID > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID] : nil;
+    if (self.audioActive && audio && ![self appIsChromium:audio]) return YES;
     return NO;
   }
   return self.audioActive || self.titleMedia;
@@ -311,12 +513,14 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
 - (void)clearMediaSession {
   self.pageMediaState = 0;
-  self.mediaTitle = nil;
   self.mediaWindowID = 0;
   self.mediaTabID = 0;
-  self.mediaPausedAt = 0;
-  [self.mediaPauseTimer invalidate];
-  self.mediaPauseTimer = nil;
+  if (![self nativeSessionActive]) {
+    self.mediaTitle = nil;
+    self.mediaPausedAt = 0;
+    [self.mediaPauseTimer invalidate];
+    self.mediaPauseTimer = nil;
+  }
 }
 
 - (void)armMediaPauseExpiry {
@@ -451,27 +655,100 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [self fetchNowPlaying];
 }
 
+- (void)applyNowPlayingCode:(NSString *)code pid:(pid_t)pid title:(NSString *)title artist:(NSString *)artist bundle:(NSString *)bundle {
+  BOOL wasActive = self.nowPlayingActive;
+  BOOL wasPaused = self.nowPlayingPaused;
+  BOOL playing = [code isEqualToString:@"P"];
+  BOOL paused = [code isEqualToString:@"S"];
+  BOOL clientOnly = [code isEqualToString:@"C"];
+  self.nowPlayingBundle = bundle.length ? bundle : nil;
+  if (clientOnly) {
+    BOOL changed = (self.nowPlayingPID != pid);
+    self.nowPlayingPID = pid;
+    // 只有客户端、没有曲名和播放速率时，不能把它当成正在播放的原生会话。
+    if (changed) MILog(@"[MyIsland] nowPlaying client pid=%d bundle=%@", (int)pid, bundle);
+    if (changed) [self refreshContent];
+    return;
+  }
+  self.nowPlayingActive = playing || paused;
+  self.nowPlayingPaused = paused;
+  self.nowPlayingPID = self.nowPlayingActive ? pid : 0;
+  if (self.nowPlayingActive && self.nowPlayingPaused && (!wasActive || !wasPaused) &&
+      ![self browserSessionActive] && self.nativeMediaState != 2) {
+    self.mediaPausedAt = [NSDate timeIntervalSinceReferenceDate];
+    [self armMediaPauseExpiry];
+  } else if ([self nowPlayingIsPlaying]) {
+    self.mediaPausedAt = 0;
+    [self.mediaPauseTimer invalidate];
+    self.mediaPauseTimer = nil;
+    self.playbackPlaying = YES;
+  }
+  if (artist.length && title.length)
+    self.nowPlayingText = [NSString stringWithFormat:@"%@ • %@", title, artist];
+  else
+    self.nowPlayingText = title;
+  [self updatePlayButton];
+  MILog(@"[MyIsland] nowPlaying state=%@ pid=%d %@ — %@",
+        code, (int)pid, artist, title);
+  [self refreshContent];
+}
+
+- (void)fetchNowPlayingHelper {
+  if (self.nowPlayingProbeRunning) return;
+  NSString *script = [[NSBundle mainBundle] pathForResource:@"nowplaying" ofType:@"pl"];
+  if (!script.length) return;
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/usr/bin/perl";
+  task.arguments = @[ script ];
+  NSPipe *outPipe = [NSPipe pipe];
+  task.standardOutput = outPipe;
+  task.standardError = [NSPipe pipe];
+  self.nowPlayingProbeRunning = YES;
+  __weak typeof(self) weakSelf = self;
+  task.terminationHandler = ^(NSTask *t) {
+    (void)t;
+    NSData *data = [outPipe.fileHandleForReading readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+      weakSelf.nowPlayingProbeRunning = NO;
+      NSString *raw = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
+      NSString *code = parts.firstObject ?: @"N";
+      pid_t pid = parts.count > 1 ? (pid_t)parts[1].intValue : 0;
+      NSString *title = parts.count > 2 ? parts[2] : nil;
+      NSString *artist = parts.count > 3 ? parts[3] : nil;
+        NSString *bundle = parts.count > 4 ? parts[4] : nil;
+        [weakSelf applyNowPlayingCode:code pid:pid title:title artist:artist bundle:bundle];
+    });
+  };
+  @try { [task launch]; }
+  @catch (NSException *e) {
+    self.nowPlayingProbeRunning = NO;
+    MILog(@"[MyIsland] nowPlaying helper failed: %@", e.reason);
+  }
+}
+
 - (void)fetchNowPlaying {
-  if (!self.mrGetInfo) return;
-  void (*getInfo)(dispatch_queue_t, void (^)(CFDictionaryRef)) = self.mrGetInfo;
-  getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
-    NSDictionary *dict = (__bridge NSDictionary *)info;
-    NSString *title = dict[@"kMRMediaRemoteNowPlayingInfoTitle"];
-    NSString *artist = dict[@"kMRMediaRemoteNowPlayingInfoArtist"];
-    double rate = [dict[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
-    self.nowPlayingActive = title.length > 0;
-    self.nowPlayingPaused = rate <= 0.01;
-    self.nowPlayingText = (artist.length && title.length)
-        ? [NSString stringWithFormat:@"%@ — %@", artist, title]
-        : title;
-    NSData *art = dict[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
-    self.nowPlayingArtwork = art.length ? [[NSImage alloc] initWithData:art] : nil;
-    self.artView.image = self.nowPlayingArtwork;
-    [self updatePlayButton];
-    MILog(@"[MyIsland] nowPlaying active=%d rate=%.2f art=%d %@ — %@",
-          self.nowPlayingActive, rate, (int)art.length, artist, title);
-    [self refreshContent];
-  });
+  if (self.mrGetInfo) {
+    void (*getInfo)(dispatch_queue_t, void (^)(CFDictionaryRef)) = self.mrGetInfo;
+    __weak typeof(self) weakSelf = self;
+    getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
+      NSDictionary *dict = (__bridge NSDictionary *)info;
+      NSString *title = dict[@"kMRMediaRemoteNowPlayingInfoTitle"];
+      if (title.length) {
+        NSString *artist = dict[@"kMRMediaRemoteNowPlayingInfoArtist"];
+        double rate = [dict[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+        NSData *art = dict[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
+        weakSelf.nowPlayingArtwork = art.length ? [[NSImage alloc] initWithData:art] : nil;
+        weakSelf.artView.image = weakSelf.nowPlayingArtwork;
+        [weakSelf applyNowPlayingCode:(rate > 0.01 ? @"P" : @"S") pid:0 title:title artist:artist bundle:nil];
+        return;
+      }
+      [weakSelf fetchNowPlayingHelper];
+    });
+    return;
+  }
+  [self fetchNowPlayingHelper];
 }
 
 // Hardware media keys need no MediaRemote read entitlement and drive whatever
@@ -598,16 +875,16 @@ static void MIPostMediaKey(int key, BOOL down) {
                   "function findBtn(r){if(!r||!r.querySelector)return null;"
                   "var b=r.querySelector('[data-testid=control-button-playpause],.ytp-play-button');if(b)return b;"
                   "var all=r.querySelectorAll('*');for(var j=0;j<all.length;j++){if(all[j].shadowRoot){var f=findBtn(all[j].shadowRoot);if(f)return f;}}return null;}"
-                  "var m=[];collect(document,m);"
-                  "for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended){m[i].pause();return 'S'}}"
-                  "if(m.length){for(var k=0;k<m.length;k++){if(!m[k].ended){m[k].play();return 'P'}}}"
-                  "var btn=document.querySelector('[data-testid=control-button-playpause],.ytp-play-button')||findBtn(document);"
-                  "if(!btn)return 'N';"
-                  "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||'')+'').trim();"
-                  "btn.click();"
+                  "var m=[];collect(document,m);var playing=false,paused=false;"
+                  "for(var i=0;i<m.length;i++){var e=m[i];if(e.ended)continue;if(!(e.readyState>0||e.duration>0))continue;if(e.duration>0&&e.duration<5)continue;if(!e.paused)playing=true;else paused=true;}"
+                  "if(playing){for(var p=0;p<m.length;p++){if(!m[p].paused&&!m[p].ended)m[p].pause();}return 'S'}"
+                  "var btn=findBtn(document);"
+                  "if(btn){var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||'')+'').trim();btn.click();"
                   "if(/^(pause|暂停|暫停)/i.test(lab))return 'S';"
                   "if(/^(play|播放)/i.test(lab))return 'P';"
-                  "return 'S'})()";
+                  "return 'S'}"
+                  "if(paused){for(var k=0;k<m.length;k++){if(!m[k].ended){m[k].play();return 'P'}}}"
+                  "return 'N'})()";
   NSString *script = [NSString stringWithFormat:
     @"tell application \"%@\"\n"
      "  set js to \"%@\"\n"
@@ -781,30 +1058,26 @@ static void MIPostMediaKey(int key, BOOL down) {
 }
 
 - (NSString *)browserPageProbeJS {
-  // YouTube 等站点把 <video> 放在文档里；Spotify Web Player 没有可查询的
-  // video/audio，播放态只写在底部控制条的 aria-label（Pause=在播，Play=暂停）。
-  // 曲名用 document.title，避免 Chrome 窗口名变成 Spotify MiniPlayer。
+  // 有媒体元素正在播放时以元素为准（YouTube 等）。
+  // 元素都暂停时不能直接判暂停：Spotify 网页会留下暂停的 video，真正状态在播放键上。
+  // 曲名优先读正在播放条，避免 Chrome 窗口名变成 Spotify MiniPlayer。
   return @"(function(){"
-          "function mediaState(root){if(!root||!root.querySelectorAll)return '';"
-          "var m=root.querySelectorAll('video,audio'),best=null;"
+          "function scanMedia(root,acc){if(!root||!root.querySelectorAll)return;"
+          "var m=root.querySelectorAll('video,audio');"
           "for(var i=0;i<m.length;i++){var e=m[i];"
           "if(e.ended)continue;"
           "if(!(e.readyState>0||e.duration>0))continue;"
-          "if(!best||(e.duration||0)>(best.duration||0))best=e}"
-          "if(!best)return '';"
-          "if(best.duration>0&&best.duration<5)return 'N';"
-          "return best.paused?'S':'P'}"
+          "if(e.duration>0&&e.duration<5)continue;"
+          "if(!e.paused)acc.playing=true;else acc.paused=true}"
+          "var all=root.querySelectorAll('*');"
+          "for(var j=0;j<all.length;j++){if(all[j].shadowRoot)scanMedia(all[j].shadowRoot,acc)}}"
           "function btnState(root){if(!root||!root.querySelector)return '';"
           "var btn=root.querySelector('[data-testid=control-button-playpause],.ytp-play-button');"
-          "if(!btn)return '';"
-          "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||btn.getAttribute('data-title-no-tooltip')||'')+'').trim();"
+          "if(btn){var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||btn.getAttribute('data-title-no-tooltip')||'')+'').trim();"
           "if(/^(pause|暂停|暫停)/i.test(lab))return 'P';"
-          "if(/^(play|播放)/i.test(lab))return 'S';"
-          "return ''}"
-          "function walk(root){var s=mediaState(root);if(s)return s;s=btnState(root);if(s)return s;"
-          "if(!root||!root.querySelectorAll)return '';"
+          "if(/^(play|播放)/i.test(lab))return 'S'}"
           "var all=root.querySelectorAll('*');"
-          "for(var j=0;j<all.length;j++){if(all[j].shadowRoot){s=walk(all[j].shadowRoot);if(s)return s;}}"
+          "for(var j=0;j<all.length;j++){if(all[j].shadowRoot){var s=btnState(all[j].shadowRoot);if(s)return s}}"
           "return ''}"
           "function txt(sel){var n=document.querySelector(sel);return n?(n.textContent||'').trim():''}"
           "function pageTitle(){"
@@ -812,7 +1085,8 @@ static void MIPostMediaKey(int key, BOOL down) {
           "var by=txt('[data-testid=now-playing-widget-v2-byline]')||txt('[data-testid=context-item-info-subtitles]')||txt('[data-testid=context-item-info-artist]');"
           "if(name)return by?(name+' • '+by):name;"
           "return String(document.title||'')}"
-          "var s=walk(document)||'N';"
+          "var acc={playing:false,paused:false};scanMedia(document,acc);"
+          "var s=acc.playing?'P':(btnState(document)||(acc.paused?'S':'N'));"
           "if(s==='N')return 'N';"
           "return s+'\\t'+pageTitle().replace(/\\t/g,' ')})()";
 }
@@ -943,6 +1217,7 @@ static void MIPostMediaKey(int key, BOOL down) {
     // 搜索结果页自己返回 N，不能把后台仍在播的会话清掉。
     if ([code isEqualToString:@"N"]) {
       BOOL hadSession = previousState != 0 || self.mediaTitle.length > 0;
+      self.pageMediaState = 0;
       [self clearMediaSession];
       [self updatePlayButton];
       if (hadSession || !wasTrusted) {
@@ -959,7 +1234,11 @@ static void MIPostMediaKey(int key, BOOL down) {
     if (modeChanged) MILog(@"[MyIsland] page state=%@", code);
     NSString *clean = [self cleanedMediaTitle:tabTitle];
     BOOL titleChanged = NO;
-    if (clean.length && ![clean isEqualToString:self.mediaTitle]) {
+    NSRunningApplication *audioApp = self.audioPID > 0
+        ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID] : nil;
+    BOOL otherPlayerActive = [self nowPlayingIsPlaying] ||
+        (audioApp && ![self appIsChromium:audioApp] && self.nativeMediaState != 0);
+    if (!otherPlayerActive && clean.length && ![clean isEqualToString:self.mediaTitle]) {
       self.mediaTitle = clean;
       titleChanged = YES;
       MILog(@"[MyIsland] mediaTitle=%@", clean);
@@ -1007,9 +1286,165 @@ static void MIPostMediaKey(int key, BOOL down) {
   if (err.length) MILog(@"[MyIsland] browser probe: %@", err);
 }
 
+- (NSRunningApplication *)runningAppWithBundle:(NSString *)bid {
+  return [NSRunningApplication runningApplicationsWithBundleIdentifier:bid].firstObject;
+}
+
+- (void)applyNativeState:(NSInteger)state title:(NSString *)title pid:(pid_t)pid {
+  NSInteger previous = self.nativeMediaState;
+  self.nativeMediaState = state;
+  if (pid > 0) self.nativeSourcePID = pid;
+  NSString *clean = [self cleanedMediaTitle:title];
+  BOOL titleChanged = NO;
+  if (state == 0) {
+    if (![self browserSessionActive] && !self.nowPlayingActive) {
+      titleChanged = self.mediaTitle.length > 0;
+      self.mediaTitle = nil;
+      self.nativeSourcePID = 0;
+      self.mediaPausedAt = 0;
+      [self.mediaPauseTimer invalidate];
+      self.mediaPauseTimer = nil;
+    }
+  } else if (clean.length && ![clean isEqualToString:self.mediaTitle] &&
+             ![self browserSessionActive]) {
+    self.mediaTitle = clean;
+    titleChanged = YES;
+    MILog(@"[MyIsland] nativeTitle=%@", clean);
+  }
+  BOOL browserPlaying = [self browserSessionActive] && self.pageMediaState == 2;
+  if (state == 2) {
+    self.playbackPlaying = YES;
+    if (![self browserSessionActive]) {
+      self.mediaPausedAt = 0;
+      [self.mediaPauseTimer invalidate];
+      self.mediaPauseTimer = nil;
+    }
+  } else if (state == 1 && previous != 1 && !browserPlaying && ![self browserSessionActive]) {
+    self.playbackPlaying = NO;
+    self.mediaPausedAt = [NSDate timeIntervalSinceReferenceDate];
+    [self armMediaPauseExpiry];
+  } else if (state == 1 && !browserPlaying) {
+    self.playbackPlaying = NO;
+  }
+  if (previous != state) MILog(@"[MyIsland] native state=%ld", (long)state);
+  [self updatePlayButton];
+  if (previous != state || titleChanged) [self refreshContent];
+}
+
+- (void)pollScriptablePlayer:(NSString *)appName bundle:(NSString *)bid {
+  NSRunningApplication *app = [self runningAppWithBundle:bid];
+  if (!app || self.nativeProbeRunning) return;
+  NSString *script = [NSString stringWithFormat:
+    @"tell application \"%@\"\n"
+     "  set st to player state as string\n"
+     "  if st is \"stopped\" then return \"N\"\n"
+     "  set t to \"\"\n"
+     "  set a to \"\"\n"
+     "  try\n"
+     "    set t to name of current track\n"
+     "    set a to artist of current track\n"
+     "  end try\n"
+     "  set sep to ASCII character 9\n"
+     "  if st is \"playing\" then return \"P\" & sep & t & \" • \" & a\n"
+     "  return \"S\" & sep & t & \" • \" & a\n"
+     "end tell", appName];
+  NSTask *task = [NSTask new];
+  task.launchPath = @"/usr/bin/osascript";
+  task.arguments = @[ @"-e", script ];
+  NSPipe *outPipe = [NSPipe pipe];
+  task.standardOutput = outPipe;
+  task.standardError = [NSPipe pipe];
+  self.nativeProbeRunning = YES;
+  pid_t pid = app.processIdentifier;
+  __weak typeof(self) weakSelf = self;
+  task.terminationHandler = ^(NSTask *t) {
+    (void)t;
+    NSData *data = [outPipe.fileHandleForReading readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+      weakSelf.nativeProbeRunning = NO;
+      NSString *raw = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
+      NSString *code = parts.firstObject ?: @"";
+      NSString *title = parts.count > 1 ? parts[1] : nil;
+      if ([code isEqualToString:@"P"]) [weakSelf applyNativeState:2 title:title pid:pid];
+      else if ([code isEqualToString:@"S"]) [weakSelf applyNativeState:1 title:title pid:pid];
+      else if ([code isEqualToString:@"N"]) [weakSelf applyNativeState:0 title:nil pid:0];
+      else [weakSelf refreshGenericNativePlayer];
+    });
+  };
+  @try { [task launch]; }
+  @catch (NSException *e) {
+    self.nativeProbeRunning = NO;
+    MILog(@"[MyIsland] native probe failed: %@", e.reason);
+  }
+}
+
+- (void)refreshGenericNativePlayer {
+  pid_t pid = self.audioPID > 0 ? self.audioPID : self.nativeSourcePID;
+  NSRunningApplication *app = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+  if (!app || [self appIsChromium:app]) {
+    if (self.nativeMediaState != 0 && ![self pauseHoldActive:self.mediaPausedAt])
+      [self applyNativeState:0 title:nil pid:0];
+    return;
+  }
+  NSString *bid = app.bundleIdentifier ?: @"";
+  if ([bid isEqualToString:@"com.apple.Music"] || [bid isEqualToString:@"com.spotify.client"]) return;
+  NSString *title = [self focusedWindowTitleForApp:app];
+  if (!title.length) title = [self cgWindowTitleForPID:app.processIdentifier];
+  if (!title.length) title = app.localizedName;
+  NSInteger state = 0;
+  if (self.audioActive && self.audioPID == app.processIdentifier) state = 2;
+  else if (self.nativeMediaState != 0 || self.nativeSourcePID == app.processIdentifier) state = 1;
+  [self applyNativeState:state title:title pid:app.processIdentifier];
+}
+
+- (BOOL)scriptablePlayerRunning {
+  return [self runningAppWithBundle:@"com.apple.Music"] ||
+         [self runningAppWithBundle:@"com.spotify.client"];
+}
+
+- (void)pollNativePlayback {
+  if ([self nowPlayingIsPlaying]) return;
+  // 浏览器正在播时，不要让暂停中的系统客户端把播放键改回去。
+  if ([self browserSessionActive] && self.pageMediaState == 2) return;
+  pid_t pid = self.audioPID > 0 ? self.audioPID : (self.nowPlayingPID > 0 ? self.nowPlayingPID : self.nativeSourcePID);
+  NSRunningApplication *src = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+  NSString *bid = src.bundleIdentifier ?: @"";
+  if ([bid isEqualToString:@"com.apple.Music"]) {
+    [self pollScriptablePlayer:@"Music" bundle:@"com.apple.Music"];
+    return;
+  }
+  if ([bid isEqualToString:@"com.spotify.client"]) {
+    [self pollScriptablePlayer:@"Spotify" bundle:@"com.spotify.client"];
+    return;
+  }
+  if (src && ![self appIsChromium:src]) {
+    NSString *name = src.localizedName;
+    if (name.length) {
+      [self pollScriptablePlayer:name bundle:bid];
+      return;
+    }
+    [self refreshGenericNativePlayer];
+    return;
+  }
+  // 没有其它播放器在出声时，才问已打开但可能处于暂停的可脚本化播放器。
+  if ([self runningAppWithBundle:@"com.apple.Music"]) {
+    [self pollScriptablePlayer:@"Music" bundle:@"com.apple.Music"];
+    return;
+  }
+  if ([self runningAppWithBundle:@"com.spotify.client"]) {
+    [self pollScriptablePlayer:@"Spotify" bundle:@"com.spotify.client"];
+    return;
+  }
+  [self refreshGenericNativePlayer];
+}
+
 - (void)refreshPlaybackState {
-  if ([self chromiumBrowser]) { [self pollBrowserPlayback]; return; }
-  [self refreshPlayerState];  // Safari / 原生播放器仍走 AX 标签
+  [self fetchNowPlaying];
+  [self pollNativePlayback];
+  if ([self chromiumBrowser]) [self pollBrowserPlayback];
+  else [self refreshPlayerState];  // Safari 仍可走 AX 标签
 }
 
 // Chrome 菜单「View > Developer > Allow JavaScript from Apple Events」默认关闭。
@@ -1123,7 +1558,7 @@ static BOOL MIIsPlayLabel(NSString *s) {
 
 // Bounded breadth-first walk: Chrome's tree is large, so stop early.
 - (AXUIElementRef)findPlayerToggleBFS {
-  NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+  NSRunningApplication *app = [self mediaSourceApp] ?: NSWorkspace.sharedWorkspace.frontmostApplication;
   if (!app) return NULL;
   AXUIElementRef root = AXUIElementCreateApplication(app.processIdentifier);
   if (!root) return NULL;
@@ -1404,8 +1839,7 @@ static BOOL MIIsPlayLabel(NSString *s) {
       [[MIPillContentView alloc] initWithFrame:NSMakeRect(0, 0, kPillMinWidth, kPillHeight)];
   self.pill.contentView = content;
   content.wantsLayer = YES;
-  content.layer.cornerRadius = kPillHeight / 2.0;
-  content.layer.masksToBounds = YES;
+  MIApplyContinuousCorner(content.layer, kPillHeight / 2.0);
 
   self.rim = [CAGradientLayer layer];
   self.rim.colors = @[
@@ -1424,8 +1858,7 @@ static BOOL MIIsPlayLabel(NSString *s) {
   self.glass.blendingMode = NSVisualEffectBlendingModeWithinWindow;
   self.glass.state = NSVisualEffectStateActive;
   self.glass.wantsLayer = YES;
-  self.glass.layer.cornerRadius = (kPillHeight - 2.0) / 2.0;
-  self.glass.layer.masksToBounds = YES;
+  MIApplyContinuousCorner(self.glass.layer, (kPillHeight - 2.0) / 2.0);
   [content addSubview:self.glass];
 
   self.label = [NSTextField labelWithString:@""];

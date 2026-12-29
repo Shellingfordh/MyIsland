@@ -16,9 +16,19 @@ clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
   -framework AppKit -framework QuartzCore -framework ServiceManagement -framework CoreAudio -framework AudioToolbox \
   "$SRC_DIR/MyIsland.m" -o "$BUILD/MyIsland"
 lipo -info "$BUILD/MyIsland"
+# Now Playing helper: universal dylib loaded by /usr/bin/perl.
+clang -dynamiclib -fobjc-arc -O2 -arch arm64 -framework Foundation \
+  "$SRC_DIR/nowplaying_helper.m" -o "$BUILD/MyIslandNowPlaying.arm64.dylib"
+clang -dynamiclib -fobjc-arc -O2 -arch x86_64 -framework Foundation \
+  "$SRC_DIR/nowplaying_helper.m" -o "$BUILD/MyIslandNowPlaying.x86_64.dylib"
+lipo -create "$BUILD/MyIslandNowPlaying.arm64.dylib" "$BUILD/MyIslandNowPlaying.x86_64.dylib" \
+  -output "$BUILD/MyIslandNowPlaying.dylib"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BUILD/MyIsland" "$APP_DIR/Contents/MacOS/MyIsland"
+cp "$BUILD/MyIslandNowPlaying.dylib" "$APP_DIR/Contents/Resources/MyIslandNowPlaying.dylib"
+cp "$SRC_DIR/nowplaying.pl" "$APP_DIR/Contents/Resources/nowplaying.pl"
+chmod +x "$APP_DIR/Contents/Resources/nowplaying.pl"
 cp "$SRC_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 # Stamp the real version every build so the installed bundle is identifiable.
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
