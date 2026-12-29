@@ -2,9 +2,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 
-static const CGFloat kGlowPad = 22.0;       // room for the halo; blur fades inside this
+static const CGFloat kGlowPad = 36.0;       // room for the halo; blur fades inside this
 static const CGFloat kRimWidth = 3.0;
-static const CGFloat kHaloWidth = 11.0;     // soft band outside the pill, in points
+static const CGFloat kHaloWidth = 18.0;     // soft band outside the pill, in points
 static const CFTimeInterval kSweepPeriod = 8.0;
 static const CFTimeInterval kBreathPeriod = 3.6;
 static const float kPlayingBacklight = 1.0;
@@ -234,7 +234,7 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
   CGContextReplacePathWithStrokedPath(ctx);
   CGContextClip(ctx);
   NSMutableArray *stops = [NSMutableArray array];
-  for (NSColor *c in self.palette) [stops addObject:(id)[c colorWithAlphaComponent:0.95].CGColor];
+  for (NSColor *c in self.palette) [stops addObject:(id)[c colorWithAlphaComponent:1].CGColor];
   if (stops.count) [stops addObject:stops.firstObject];
   CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)stops, NULL);
   CGContextDrawLinearGradient(ctx, gradient, CGPointMake(ring.origin.x, CGRectGetMidY(ring)),
@@ -253,7 +253,7 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
 
   CGImageRef raw = CGBitmapContextCreateImage(ctx);
   CIImage *blurred = [[CIImage imageWithCGImage:raw]
-      imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{ kCIInputRadiusKey : @(4.5 * scale) }];
+      imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{ kCIInputRadiusKey : @(7 * scale) }];
   static CIContext *ciContext;
   static dispatch_once_t once;
   dispatch_once(&once, ^{ ciContext = [CIContext contextWithOptions:@{ kCIContextUseSoftwareRenderer : @NO }]; });
@@ -288,9 +288,13 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
 - (void)applyState {
   BOOL media = self.state == MIGlowPlaying || self.state == MIGlowPaused;
   BOOL moving = self.animates && self.state == MIGlowPlaying;
-  float rim = self.state == MIGlowApp ? 0.55 : (self.state == MIGlowPaused ? 0.45 : 1.0);
+  float rim = self.state == MIGlowApp ? 0.7 : (self.state == MIGlowPaused ? 0.8 : 1.0);
+  // The halo stays visible in every mode. App mode is quieter; playback is full.
+  // Hiding it outside media mode made the last change invisible whenever nothing
+  // was playing, which is what the pill shows most of the time.
   float back = self.state == MIGlowPlaying ? kPlayingBacklight
-             : (self.state == MIGlowPaused ? kPlayingBacklight * kPausedLevel : 0);
+             : (self.state == MIGlowPaused ? 0.8
+             : (self.state == MIGlowNotification ? 0.9 : 0.62));
   if (!self.backlight.contents) { self.haloKey = nil; [self rebuildBacklight]; }
 
   [self.rimSweep removeAllAnimations];
