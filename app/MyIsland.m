@@ -243,6 +243,11 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
         [self contentWithIcon:source.icon title:[@"🎵 " stringByAppendingString:title]];
   } else if (self.windowTitle.length) {
     self.label.attributedStringValue = [self contentWithIcon:front.icon title:self.windowTitle];
+  } else if (!AXIsProcessTrusted()) {
+    // Ad-hoc rebuilds change the code signature, so a switch that still looks
+    // on in System Settings no longer lets this build read window titles.
+    self.label.attributedStringValue = [self contentWithIcon:front.icon
+        title:[self textZh:@"请重新授权辅助功能以显示标签名" en:@"Re-enable Accessibility to show tab titles"]];
   } else {
     self.label.attributedStringValue =
         [self contentWithIcon:front.icon title:front.localizedName ?: @"MyIsland"];
@@ -353,6 +358,12 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   if (!app || !AXIsProcessTrusted()) return nil;
   AXUIElementRef appEl = AXUIElementCreateApplication(app.processIdentifier);
   if (!appEl) return nil;
+  // Chromium builds its accessibility tree only after this request.
+  NSString *bid = app.bundleIdentifier ?: @"";
+  if ([bid hasPrefix:@"com.google.Chrome"] || [bid hasPrefix:@"com.microsoft.edgemac"] ||
+      [bid hasPrefix:@"com.brave.Browser"] || [bid isEqualToString:@"company.thebrowser.Browser"]) {
+    AXUIElementSetAttributeValue(appEl, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+  }
   CFTypeRef win = NULL;
   NSString *result = nil;
   if (AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &win) == kAXErrorSuccess && win) {
@@ -704,6 +715,13 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   __weak typeof(self) weakSelf = self;
   self.media.onChange = ^{ [weakSelf refreshContent]; };
   [self.media start];
+  if (!AXIsProcessTrusted()) {
+    // Once per launch, and only when this build is not trusted. The pill also
+    // says so, because after an ad-hoc rebuild the old grant no longer applies.
+    NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES };
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    MILog(@"[MyIsland] accessibility not trusted, asked once");
+  }
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self
          selector:@selector(updateFrontApp:)

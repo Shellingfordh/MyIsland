@@ -12,7 +12,7 @@ typedef NS_ENUM(NSInteger, MIGlowState) {
 
 @interface MIGlow : NSObject
 @property(nonatomic, readonly) BOOL animates;  // NO: static light
-@property(nonatomic, readonly) BOOL opaque;    // YES: solid pill, no backlight
+@property(nonatomic, readonly) BOOL opaque;    // YES: solid pill
 
 - (instancetype)initWithPill:(NSPanel *)pill;
 

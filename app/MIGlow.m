@@ -2,8 +2,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 
-static const CGFloat kGlowPad = 28.0;       // room for the backlight around the pill
-static const CGFloat kRimWidth = 1.5;
+static const CGFloat kGlowPad = 22.0;       // room for the halo; blur fades inside this
+static const CGFloat kRimWidth = 3.0;
+static const CGFloat kHaloWidth = 11.0;     // soft band outside the pill, in points
 static const CFTimeInterval kSweepPeriod = 8.0;
 static const CFTimeInterval kBreathPeriod = 3.6;
 static const float kPlayingBacklight = 1.0;
@@ -128,6 +129,8 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
   BOOL reduceMotion = workspace.accessibilityDisplayShouldReduceMotion;
   BOOL lowPower = NSProcessInfo.processInfo.lowPowerModeEnabled;
   BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
+  // Reduce Transparency only solidifies the pill. The halo stays: it is the
+  // light the user asked to see, and a static bitmap costs nothing to keep.
   self.opaque = workspace.accessibilityDisplayShouldReduceTransparency;
   self.animates = !reduceMotion && !lowPower && !hot;
   [self applyState];
@@ -204,7 +207,7 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
 // One blurred capsule, tinted by the palette. Redrawn only on size or colour change.
 - (void)rebuildBacklight {
   NSSize pill = self.pillFrame.size;
-  if (pill.width < 1 || pill.height < 1 || self.opaque) {
+  if (pill.width < 1 || pill.height < 1) {
     self.backlight.contents = nil;
     return;
   }
@@ -220,50 +223,37 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
   CGContextScaleCTM(ctx, scale, scale);
 
+  // A gradient ring just outside the pill, then one blur. Drawn once per size
+  // or colour; the animation only changes the layer opacity.
   CGRect capsule = CGRectMake(kGlowPad, kGlowPad, pill.width, pill.height);
-  CGPathRef path = MICapsulePath(capsule, self.radius);
+  CGRect ring = CGRectInset(capsule, -kHaloWidth / 2.0, -kHaloWidth / 2.0);
+  CGPathRef path = MICapsulePath(ring, self.radius + kHaloWidth / 2.0);
   CGContextSaveGState(ctx);
   CGContextAddPath(ctx, path);
+  CGContextSetLineWidth(ctx, kHaloWidth);
+  CGContextReplacePathWithStrokedPath(ctx);
   CGContextClip(ctx);
   NSMutableArray *stops = [NSMutableArray array];
-  for (NSColor *c in self.palette) [stops addObject:(id)c.CGColor];
+  for (NSColor *c in self.palette) [stops addObject:(id)[c colorWithAlphaComponent:0.95].CGColor];
+  if (stops.count) [stops addObject:stops.firstObject];
   CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)stops, NULL);
-  CGContextDrawLinearGradient(ctx, gradient, CGPointMake(capsule.origin.x, 0),
-                              CGPointMake(CGRectGetMaxX(capsule), 0),
+  CGContextDrawLinearGradient(ctx, gradient, CGPointMake(ring.origin.x, CGRectGetMidY(ring)),
+                              CGPointMake(CGRectGetMaxX(ring), CGRectGetMidY(ring)),
                               kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
   CGGradientRelease(gradient);
   CGContextRestoreGState(ctx);
-
-  // A soft halo: shadow passes spread the palette colour outward, then a blur
-  // pass below removes the banding.
-  NSColor *tint = self.palette.firstObject;
-  NSColor *tail = self.palette.count > 1 ? self.palette[1] : tint;
-  for (int pass = 0; pass < 4; pass++) {
-    CGContextSetShadowWithColor(ctx, CGSizeZero, 16, tint.CGColor);
-    CGContextAddPath(ctx, path);
-    CGContextSetFillColorWithColor(ctx, tint.CGColor);
-    CGContextFillPath(ctx);
-  }
-  CGContextSetShadowWithColor(ctx, CGSizeZero, 6, [tail colorWithAlphaComponent:0.8].CGColor);
-  CGContextAddPath(ctx, path);
-  CGContextSetStrokeColorWithColor(ctx, [NSColor.whiteColor colorWithAlphaComponent:0.7].CGColor);
-  CGContextSetLineWidth(ctx, 1.5);
-  CGContextStrokePath(ctx);
   CGPathRelease(path);
 
-  // Punch the pill itself out so the halo never tints the glass.
-  CGContextSetShadowWithColor(ctx, CGSizeZero, 0, NULL);
+  // Keep the glass clear: the halo starts at the pill edge.
   CGContextSetBlendMode(ctx, kCGBlendModeClear);
-  CGPathRef inner = MICapsulePath(capsule, self.radius);
+  CGPathRef inner = MICapsulePath(CGRectInset(capsule, 0.5, 0.5), self.radius);
   CGContextAddPath(ctx, inner);
   CGContextFillPath(ctx);
   CGPathRelease(inner);
 
   CGImageRef raw = CGBitmapContextCreateImage(ctx);
-  // One blur pass softens the stacked shadows into a backlight. Done once per
-  // size or colour change, never per frame.
   CIImage *blurred = [[CIImage imageWithCGImage:raw]
-      imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{ kCIInputRadiusKey : @(3 * scale) }];
+      imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{ kCIInputRadiusKey : @(4.5 * scale) }];
   static CIContext *ciContext;
   static dispatch_once_t once;
   dispatch_once(&once, ^{ ciContext = [CIContext contextWithOptions:@{ kCIContextUseSoftwareRenderer : @NO }]; });
@@ -299,10 +289,9 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
   BOOL media = self.state == MIGlowPlaying || self.state == MIGlowPaused;
   BOOL moving = self.animates && self.state == MIGlowPlaying;
   float rim = self.state == MIGlowApp ? 0.55 : (self.state == MIGlowPaused ? 0.45 : 1.0);
-  float back = self.opaque ? 0 : (self.state == MIGlowPlaying ? kPlayingBacklight
-                                  : (self.state == MIGlowPaused ? kPlayingBacklight * kPausedLevel : 0));
-  if (self.opaque) [self rebuildBacklight];
-  else if (!self.backlight.contents) { self.haloKey = nil; [self rebuildBacklight]; }
+  float back = self.state == MIGlowPlaying ? kPlayingBacklight
+             : (self.state == MIGlowPaused ? kPlayingBacklight * kPausedLevel : 0);
+  if (!self.backlight.contents) { self.haloKey = nil; [self rebuildBacklight]; }
 
   [self.rimSweep removeAllAnimations];
   [self.backlight removeAnimationForKey:@"breathe"];
