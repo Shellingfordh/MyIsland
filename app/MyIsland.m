@@ -126,6 +126,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) NSTimeInterval lastManualToggleAt;
 @property(nonatomic, assign) AXUIElementRef playerToggle;
 @property(nonatomic, strong) NSTimer *playerStateTimer;
+@property(nonatomic, strong) NSTimer *playbackDiscoveryTimer;
 @property(nonatomic, assign) BOOL browserProbeRunning;
 @property(nonatomic, assign) BOOL browserProbeTimedOut;
 @property(nonatomic, strong) NSTask *browserProbeTask;
@@ -515,8 +516,9 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   self.pageMediaState = 0;
   self.mediaWindowID = 0;
   self.mediaTabID = 0;
+  // 浏览器会话结束就丢掉它的曲名。别的来源若还在，由它自己的标题接上。
+  self.mediaTitle = nil;
   if (![self nativeSessionActive]) {
-    self.mediaTitle = nil;
     self.mediaPausedAt = 0;
     [self.mediaPauseTimer invalidate];
     self.mediaPauseTimer = nil;
@@ -663,11 +665,49 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   BOOL clientOnly = [code isEqualToString:@"C"];
   self.nowPlayingBundle = bundle.length ? bundle : nil;
   if (clientOnly) {
-    BOOL changed = (self.nowPlayingPID != pid);
+    // 读不到曲名时，同一客户端继续沿用上一次已确认的会话；客户端换了才丢掉旧会话。
+    BOOL sameClient = self.nowPlayingActive && pid > 0 && self.nowPlayingPID == pid;
+    BOOL pidChanged = pid > 0 && self.nowPlayingPID != pid;
     self.nowPlayingPID = pid;
-    // 只有客户端、没有曲名和播放速率时，不能把它当成正在播放的原生会话。
-    if (changed) MILog(@"[MyIsland] nowPlaying client pid=%d bundle=%@", (int)pid, bundle);
-    if (changed) [self refreshContent];
+    if (!sameClient && self.nowPlayingActive) {
+      self.nowPlayingActive = NO;
+      self.nowPlayingPaused = NO;
+      self.nowPlayingText = nil;
+      self.nowPlayingArtwork = nil;
+      MILog(@"[MyIsland] nowPlaying cleared");
+      [self refreshContent];
+    } else if (pidChanged) {
+      MILog(@"[MyIsland] nowPlaying client pid=%d bundle=%@", (int)pid, bundle);
+    }
+    return;
+  }
+  if ([code isEqualToString:@"N"]) {
+    BOOL hadSession = self.nowPlayingActive || self.nowPlayingText.length > 0;
+    self.nowPlayingActive = NO;
+    self.nowPlayingPaused = NO;
+    self.nowPlayingText = nil;
+    self.nowPlayingArtwork = nil;
+    self.nowPlayingPID = 0;
+    if (hadSession) {
+      MILog(@"[MyIsland] nowPlaying cleared");
+      [self refreshContent];
+    }
+    return;
+  }
+  if (!playing && !paused) return;
+  BOOL audibleHere = self.audioActive && pid > 0 && self.audioPID == pid;
+  BOOL continuingPause = paused && wasActive && self.nowPlayingPID == pid;
+  // 没在出声、也不是刚才那个会话的暂停，不能凭一条暂停的 Now Playing 重新占住胶囊。
+  if (paused && !continuingPause && !audibleHere) {
+    // 浏览器还在播时，忽略另一个刚冒出来的暂停客户端。
+    // 浏览器已经停了，也不能让这条暂停记录重新占住胶囊。
+    if (![self browserSessionActive]) {
+      self.nowPlayingActive = NO;
+      self.nowPlayingPaused = NO;
+      self.nowPlayingPID = pid;
+      self.nowPlayingText = nil;
+      [self refreshContent];
+    }
     return;
   }
   self.nowPlayingActive = playing || paused;
@@ -712,6 +752,8 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     dispatch_async(dispatch_get_main_queue(), ^{
       weakSelf.nowPlayingProbeRunning = NO;
       NSString *raw = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      // 超时杀掉时没有输出，不能把上一次 Now Playing 会话清掉。
+      if (!raw.length) return;
       NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
       NSString *code = parts.firstObject ?: @"N";
       pid_t pid = parts.count > 1 ? (pid_t)parts[1].intValue : 0;
@@ -725,7 +767,15 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   @catch (NSException *e) {
     self.nowPlayingProbeRunning = NO;
     MILog(@"[MyIsland] nowPlaying helper failed: %@", e.reason);
+    return;
   }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+    if (task.isRunning) {
+      [task terminate];
+      MILog(@"[MyIsland] nowPlaying helper timeout, terminated");
+    }
+  });
 }
 
 - (void)fetchNowPlaying {
@@ -994,8 +1044,16 @@ static void MIPostMediaKey(int key, BOOL down) {
     if (AudioObjectGetPropertyData(obj, &ra, 0, NULL, &rs, &run) != noErr) continue;
 
     if (run) {
-      if (!playingAny) playingAny = pid;
-      if (pid == frontPID) playingFront = pid;
+      NSRunningApplication *runner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+      NSString *runnerID = runner.bundleIdentifier ?: @"";
+      BOOL systemNoise = !runner || ([runnerID hasPrefix:@"com.apple."] &&
+          ![runnerID isEqualToString:@"com.apple.Music"] &&
+          ![runnerID isEqualToString:@"com.apple.TV"] &&
+          ![runnerID isEqualToString:@"com.apple.QuickTimePlayerX"]);
+      if (!systemNoise) {
+        if (!playingAny) playingAny = pid;
+        if (pid == frontPID) playingFront = pid;
+      }
     }
   }
   free(objs);
@@ -1086,7 +1144,7 @@ static void MIPostMediaKey(int key, BOOL down) {
           "if(name)return by?(name+' • '+by):name;"
           "return String(document.title||'')}"
           "var acc={playing:false,paused:false};scanMedia(document,acc);"
-          "var s=acc.playing?'P':(btnState(document)||(acc.paused?'S':'N'));"
+          "var s=acc.playing?'P':(btnState(document)||(acc.paused?'V':'N'));"
           "if(s==='N')return 'N';"
           "return s+'\\t'+pageTitle().replace(/\\t/g,' ')})()";
 }
@@ -1108,7 +1166,7 @@ static void MIPostMediaKey(int key, BOOL down) {
      "      set w to window id %ld\n"
      "      set t to tab id %ld of w\n"
      "      set r to (execute t javascript js)\n"
-     "      if r starts with \"P\" or r starts with \"S\" then return r & sep & (id of w) & sep & (id of t)\n"
+     "      if r starts with \"P\" or r starts with \"S\" or r starts with \"V\" then return r & sep & (id of w) & sep & (id of t)\n"
      "    end try\n"
      "  end if\n"
      "  set pausedPayload to \"\"\n"
@@ -1125,22 +1183,19 @@ static void MIPostMediaKey(int key, BOOL down) {
      "        else\n"
      "          return r & sep & (id of w) & sep & (id of t)\n"
      "        end if\n"
-     "      else if r starts with \"S\" then\n"
-     "        if isMini then\n"
-     "          if miniPayload is \"\" then set miniPayload to r & sep & (id of w) & sep & (id of t)\n"
-     "        else if pausedPayload is \"\" then\n"
-     "          set pausedPayload to r & sep & (id of w) & sep & (id of t)\n"
-     "        end if\n"
+     "      else if %ld is 0 and r starts with \"S\" then\n"
+     "        if pausedPayload is \"\" then set pausedPayload to r & sep & (id of w) & sep & (id of t)\n"
      "      end if\n"
      "    end try\n"
      "  end repeat\n"
-     "  if pausedPayload is not \"\" then return pausedPayload\n"
      "  if miniPayload is not \"\" then return miniPayload\n"
+     "  if pausedPayload is not \"\" then return pausedPayload\n"
      "  return \"N\"\n"
      "end tell",
      appName, js,
      (long)self.mediaWindowID, (long)self.mediaTabID,
-     (long)self.mediaWindowID, (long)self.mediaTabID];
+     (long)self.mediaWindowID, (long)self.mediaTabID,
+     (long)self.mediaTabID];
 
   NSTask *task = [NSTask new];
   task.launchPath = @"/usr/bin/osascript";
@@ -1208,6 +1263,7 @@ static void MIPostMediaKey(int key, BOOL down) {
   NSString *tabTitle = parts.count > 1 ? parts[1] : nil;
   NSInteger windowID = parts.count > 2 ? parts[2].integerValue : 0;
   NSInteger tabID = parts.count > 3 ? parts[3].integerValue : 0;
+  if ([code isEqualToString:@"V"]) code = @"S";
   if ([code isEqualToString:@"P"] || [code isEqualToString:@"S"] || [code isEqualToString:@"N"]) {
     BOOL wasTrusted = self.browserStateTrusted;
     NSInteger previousState = self.pageMediaState;
@@ -1219,6 +1275,14 @@ static void MIPostMediaKey(int key, BOOL down) {
       BOOL hadSession = previousState != 0 || self.mediaTitle.length > 0;
       self.pageMediaState = 0;
       [self clearMediaSession];
+      NSRunningApplication *npApp = self.nowPlayingPID > 0
+          ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.nowPlayingPID] : nil;
+      if (self.nowPlayingActive && npApp && [self appIsChromium:npApp]) {
+        self.nowPlayingActive = NO;
+        self.nowPlayingPaused = NO;
+        self.nowPlayingText = nil;
+        self.nowPlayingPID = 0;
+      }
       [self updatePlayButton];
       if (hadSession || !wasTrusted) {
         MILog(@"[MyIsland] page state=N");
@@ -1898,6 +1962,12 @@ static BOOL MIIsPlayLabel(NSString *s) {
   [self startNotificationWatch];
   [self startNowPlaying];
   [self startAudioMonitor];
+  // 前台不在浏览器、窗口标题又读不到时，音频事件可能叫不醒探测。
+  // 浏览器还开着就继续看有没有新的播放会话，避免关掉以后再也进不了媒体态。
+  self.playbackDiscoveryTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) {
+    (void)t;
+    if ([self chromiumBrowser] || self.audioActive) [self refreshPlaybackState];
+  }];
   [NSWorkspace.sharedWorkspace.notificationCenter
       addObserver:self
          selector:@selector(updateFrontApp:)
