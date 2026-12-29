@@ -22,6 +22,7 @@ static const CGFloat kButtonGap = 10.0;
 static const CGFloat kPillMaxWidth = 460.0;
 static const CGFloat kPillMinWidth = 96.0;
 static const CGFloat kPillHPadding = 16.0;
+static const NSTimeInterval kMediaPauseHold = 300.0;  // 暂停后仍显示曲名，满 5 分钟再回到当前 App
 static NSString *const kAgentLabel = @"com.myisland.app";
 static NSString *const kNotifFile = @"~/.config/sketchybar/plugins/island_notif.json";
 
@@ -78,6 +79,10 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) NSMenu *sharedMenu;
 @property(nonatomic, copy) NSString *windowTitle;
 @property(nonatomic, copy) NSString *mediaTitle;
+@property(nonatomic, assign) NSInteger mediaWindowID;
+@property(nonatomic, assign) NSInteger mediaTabID;
+@property(nonatomic, assign) NSTimeInterval mediaPausedAt;
+@property(nonatomic, strong) NSTimer *mediaPauseTimer;
 @property(nonatomic, copy) NSString *nowPlayingText;
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL audioActive;
@@ -118,6 +123,9 @@ static void MILog(NSString *fmt, ...) {
 - (BOOL)inMediaMode;
 - (BOOL)browserWindowIsFront;
 - (BOOL)togglePlaybackViaBrowser;
+- (NSString *)browserPageProbeJS;
+- (void)clearMediaSession;
+- (void)armMediaPauseExpiry;
 - (BOOL)enableBrowserAppleEventsJS;
 - (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles;
 @end
@@ -245,7 +253,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     // macOS, so fall back to the page/window title (YouTube etc. put the track
     // name there) and finally to the source app name.
     // 后台播放时前台窗口标题已经是别的 App，不能拿来当曲名。
-    // Chrome 标签标题用 AppleScript 读，不依赖辅助功能，切走以后也还在。
+    // 曲名取播放页 document.title，不跟当前焦点窗口/标签走。
     NSRunningApplication *src = [self chromiumBrowser];
     if (!src && self.audioPID > 0)
       src = [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID];
@@ -286,17 +294,44 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   return top == browser.processIdentifier;
 }
 
-// 媒体态：浏览器里只认页面真实状态。
-// - 正在播放：无论前台后台都保留控制条。
-// - 已暂停：只有浏览器窗口就在最前面时才保留（用户可能想点播放）；
-//   切到别的应用就收起，避免控制条赖着不走。
+// 媒体态跟播放会话走，不跟前台 App 走。
+// - 正在播放：无论切到哪个应用都显示曲名和控制条。
+// - 已暂停：继续显示，方便恢复；满 5 分钟再回到当前 App。
 - (BOOL)inMediaMode {
   if (self.browserStateTrusted) {
     if (self.pageMediaState == 2) return YES;
-    if (self.pageMediaState == 1) return [self browserWindowIsFront];
+    if (self.pageMediaState == 1) {
+      if (self.mediaPausedAt <= 0) return YES;
+      return ([NSDate timeIntervalSinceReferenceDate] - self.mediaPausedAt) < kMediaPauseHold;
+    }
     return NO;
   }
   return self.audioActive || self.titleMedia;
+}
+
+- (void)clearMediaSession {
+  self.pageMediaState = 0;
+  self.mediaTitle = nil;
+  self.mediaWindowID = 0;
+  self.mediaTabID = 0;
+  self.mediaPausedAt = 0;
+  [self.mediaPauseTimer invalidate];
+  self.mediaPauseTimer = nil;
+}
+
+- (void)armMediaPauseExpiry {
+  [self.mediaPauseTimer invalidate];
+  self.mediaPauseTimer = nil;
+  if (self.mediaPausedAt <= 0) return;
+  NSTimeInterval wait = kMediaPauseHold - ([NSDate timeIntervalSinceReferenceDate] - self.mediaPausedAt);
+  if (wait < 0.5) wait = 0.5;
+  __weak typeof(self) weakSelf = self;
+  self.mediaPauseTimer = [NSTimer scheduledTimerWithTimeInterval:wait repeats:NO block:^(NSTimer *t) {
+    (void)t;
+    weakSelf.mediaPauseTimer = nil;
+    MILog(@"[MyIsland] paused session expired, leave media mode");
+    [weakSelf refreshContent];
+  }];
 }
 
 // 媒体态轮询：进入媒体态就开始读页面播放状态，离开就停。
@@ -575,14 +610,24 @@ static void MIPostMediaKey(int key, BOOL down) {
                   "return 'S'})()";
   NSString *script = [NSString stringWithFormat:
     @"tell application \"%@\"\n"
+     "  set js to \"%@\"\n"
+     "  if %ld > 0 and %ld > 0 then\n"
+     "    try\n"
+     "      set r to (execute (tab id %ld of window id %ld) javascript js)\n"
+     "      if r is not \"N\" then return r\n"
+     "    end try\n"
+     "  end if\n"
      "  repeat with w in windows\n"
      "    try\n"
-     "      set r to (execute (active tab of w) javascript \"%@\")\n"
+     "      set r to (execute (active tab of w) javascript js)\n"
      "      if r is not \"N\" then return r\n"
      "    end try\n"
      "  end repeat\n"
      "  return \"N\"\n"
-     "end tell", browser.localizedName ?: @"Google Chrome", js];
+     "end tell",
+     browser.localizedName ?: @"Google Chrome", js,
+     (long)self.mediaWindowID, (long)self.mediaTabID,
+     (long)self.mediaTabID, (long)self.mediaWindowID];
   NSTask *task = [NSTask new];
   task.launchPath = @"/usr/bin/osascript";
   task.arguments = @[ @"-e", script ];
@@ -735,56 +780,93 @@ static void MIPostMediaKey(int key, BOOL down) {
   return nil;
 }
 
+- (NSString *)browserPageProbeJS {
+  // YouTube 等站点把 <video> 放在文档里；Spotify Web Player 没有可查询的
+  // video/audio，播放态只写在底部控制条的 aria-label（Pause=在播，Play=暂停）。
+  // 曲名用 document.title，避免 Chrome 窗口名变成 Spotify MiniPlayer。
+  return @"(function(){"
+          "function mediaState(root){if(!root||!root.querySelectorAll)return '';"
+          "var m=root.querySelectorAll('video,audio'),best=null;"
+          "for(var i=0;i<m.length;i++){var e=m[i];"
+          "if(e.ended)continue;"
+          "if(!(e.readyState>0||e.duration>0))continue;"
+          "if(!best||(e.duration||0)>(best.duration||0))best=e}"
+          "if(!best)return '';"
+          "if(best.duration>0&&best.duration<5)return 'N';"
+          "return best.paused?'S':'P'}"
+          "function btnState(root){if(!root||!root.querySelector)return '';"
+          "var btn=root.querySelector('[data-testid=control-button-playpause],.ytp-play-button');"
+          "if(!btn)return '';"
+          "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||btn.getAttribute('data-title-no-tooltip')||'')+'').trim();"
+          "if(/^(pause|暂停|暫停)/i.test(lab))return 'P';"
+          "if(/^(play|播放)/i.test(lab))return 'S';"
+          "return ''}"
+          "function walk(root){var s=mediaState(root);if(s)return s;s=btnState(root);if(s)return s;"
+          "if(!root||!root.querySelectorAll)return '';"
+          "var all=root.querySelectorAll('*');"
+          "for(var j=0;j<all.length;j++){if(all[j].shadowRoot){s=walk(all[j].shadowRoot);if(s)return s;}}"
+          "return ''}"
+          "function txt(sel){var n=document.querySelector(sel);return n?(n.textContent||'').trim():''}"
+          "function pageTitle(){"
+          "var name=txt('[data-testid=context-item-info-title]')||txt('[data-testid=context-item-link]');"
+          "var by=txt('[data-testid=now-playing-widget-v2-byline]')||txt('[data-testid=context-item-info-subtitles]')||txt('[data-testid=context-item-info-artist]');"
+          "if(name)return by?(name+' • '+by):name;"
+          "return String(document.title||'')}"
+          "var s=walk(document)||'N';"
+          "if(s==='N')return 'N';"
+          "return s+'\\t'+pageTitle().replace(/\\t/g,' ')})()";
+}
+
 - (void)pollBrowserPlayback {
   if (self.browserProbeRunning) return;
   NSRunningApplication *browser = [self chromiumBrowser];
   if (!browser) { self.browserStateTrusted = NO; return; }
   NSString *appName = browser.localizedName ?: @"Google Chrome";
-  // YouTube 等站点把 <video> 放在文档里；Spotify Web Player 没有可查询的
-  // video/audio，播放态只写在底部控制条的 aria-label（Pause=在播，Play=暂停）。
-  NSString *js = @"(function(){"
-                  "function mediaState(root){if(!root||!root.querySelectorAll)return '';"
-                  "var m=root.querySelectorAll('video,audio'),best=null;"
-                  "for(var i=0;i<m.length;i++){var e=m[i];"
-                  "if(e.ended)continue;"
-                  "if(!(e.readyState>0||e.duration>0))continue;"
-                  "if(!best||(e.duration||0)>(best.duration||0))best=e}"
-                  "if(!best)return '';"
-                  "if(best.duration>0&&best.duration<5)return 'N';"
-                  "return best.paused?'S':'P'}"
-                  "function btnState(root){if(!root||!root.querySelector)return '';"
-                  "var btn=root.querySelector('[data-testid=control-button-playpause],.ytp-play-button');"
-                  "if(!btn)return '';"
-                  "var lab=((btn.getAttribute('aria-label')||btn.getAttribute('title')||btn.getAttribute('data-title-no-tooltip')||'')+'').trim();"
-                  "if(/^(pause|暂停|暫停)/i.test(lab))return 'P';"
-                  "if(/^(play|播放)/i.test(lab))return 'S';"
-                  "return ''}"
-                  "function walk(root){var s=mediaState(root);if(s)return s;s=btnState(root);if(s)return s;"
-                  "if(!root||!root.querySelectorAll)return '';"
-                  "var all=root.querySelectorAll('*');"
-                  "for(var j=0;j<all.length;j++){if(all[j].shadowRoot){s=walk(all[j].shadowRoot);if(s)return s;}}"
-                  "return ''}"
-                  "return walk(document)||'N'})()";
-  // 只看每个窗口当前标签：几十上百个后台标签逐个问一遍会让一次探测拖到数秒，
-  // 直接把轮询堵死。后台标签真有媒体在放时，音频输出标志会兜住媒体态。
+  NSString *js = [self browserPageProbeJS];
+  // 先问记住的播放标签，再问各窗口当前标签。禁止扫全部后台标签。
+  // 其他窗口当前标签返回 N，不能结束仍活着的播放会话。
   NSString *script = [NSString stringWithFormat:
     @"tell application \"%@\"\n"
-     "  set sawMedia to false\n"
-     "  set mediaTitle to \"\"\n"
+     "  set js to \"%@\"\n"
+     "  set sep to ASCII character 9\n"
+     "  if %ld > 0 and %ld > 0 then\n"
+     "    try\n"
+     "      set w to window id %ld\n"
+     "      set t to tab id %ld of w\n"
+     "      set r to (execute t javascript js)\n"
+     "      if r starts with \"P\" or r starts with \"S\" then return r & sep & (id of w) & sep & (id of t)\n"
+     "    end try\n"
+     "  end if\n"
+     "  set pausedPayload to \"\"\n"
+     "  set miniPayload to \"\"\n"
      "  repeat with w in windows\n"
      "    try\n"
      "      set t to active tab of w\n"
-     "      set r to (execute t javascript \"%@\")\n"
-     "      if r is \"P\" then return \"P\" & (ASCII character 9) & (title of t)\n"
-     "      if r is \"S\" then\n"
-     "        set sawMedia to true\n"
-     "        if mediaTitle is \"\" then set mediaTitle to title of t\n"
+     "      set r to (execute t javascript js)\n"
+     "      set tabTitle to title of t\n"
+     "      set isMini to tabTitle contains \"MiniPlayer\"\n"
+     "      if r starts with \"P\" then\n"
+     "        if isMini then\n"
+     "          if miniPayload is \"\" then set miniPayload to r & sep & (id of w) & sep & (id of t)\n"
+     "        else\n"
+     "          return r & sep & (id of w) & sep & (id of t)\n"
+     "        end if\n"
+     "      else if r starts with \"S\" then\n"
+     "        if isMini then\n"
+     "          if miniPayload is \"\" then set miniPayload to r & sep & (id of w) & sep & (id of t)\n"
+     "        else if pausedPayload is \"\" then\n"
+     "          set pausedPayload to r & sep & (id of w) & sep & (id of t)\n"
+     "        end if\n"
      "      end if\n"
      "    end try\n"
      "  end repeat\n"
-     "  if sawMedia then return \"S\" & (ASCII character 9) & mediaTitle\n"
+     "  if pausedPayload is not \"\" then return pausedPayload\n"
+     "  if miniPayload is not \"\" then return miniPayload\n"
      "  return \"N\"\n"
-     "end tell", appName, js];
+     "end tell",
+     appName, js,
+     (long)self.mediaWindowID, (long)self.mediaTabID,
+     (long)self.mediaWindowID, (long)self.mediaTabID];
 
   NSTask *task = [NSTask new];
   task.launchPath = @"/usr/bin/osascript";
@@ -835,46 +917,69 @@ static void MIPostMediaKey(int key, BOOL down) {
     if ([t hasSuffix:suffix]) t = [t substringToIndex:t.length - suffix.length];
   }
   t = [t stringByReplacingOccurrencesOfString:@"|" withString:@"·"];
+  NSString *lower = t.lowercaseString;
+  if ([lower isEqualToString:@"new tab"] || [lower isEqualToString:@"spotify"] ||
+      [lower containsString:@"miniplayer"] ||
+      [lower hasPrefix:@"spotify - web player"] ||
+      [lower containsString:@"listen to music, podcasts"]) {
+    return nil;
+  }
   return t.length ? t : nil;
 }
 
 - (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err {
   NSString *raw = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  NSString *code = raw;
-  NSString *tabTitle = nil;
-  NSRange tab = [raw rangeOfString:@"\t"];
-  if (tab.location != NSNotFound) {
-    code = [raw substringToIndex:tab.location];
-    tabTitle = [raw substringFromIndex:tab.location + 1];
-  }
+  NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
+  NSString *code = parts.firstObject ?: @"";
+  NSString *tabTitle = parts.count > 1 ? parts[1] : nil;
+  NSInteger windowID = parts.count > 2 ? parts[2].integerValue : 0;
+  NSInteger tabID = parts.count > 3 ? parts[3].integerValue : 0;
   if ([code isEqualToString:@"P"] || [code isEqualToString:@"S"] || [code isEqualToString:@"N"]) {
     BOOL wasTrusted = self.browserStateTrusted;
+    NSInteger previousState = self.pageMediaState;
     self.browserStateTrusted = YES;
     self.browserJSEnabling = NO;
-    // 页面里根本没有媒体元素（搜索结果、首页、普通文章）就立刻退出媒体态，
-    // 这也是“搜到 youtube/spotify 字样就冒出控制条”的根因。
-    NSInteger state = [code isEqualToString:@"P"] ? 2 : ([code isEqualToString:@"S"] ? 1 : 0);
-    BOOL modeChanged = (state != self.pageMediaState);
+    // 记住的播放标签和其他窗口当前标签都没有媒体，才结束会话。
+    // 搜索结果页自己返回 N，不能把后台仍在播的会话清掉。
+    if ([code isEqualToString:@"N"]) {
+      BOOL hadSession = previousState != 0 || self.mediaTitle.length > 0;
+      [self clearMediaSession];
+      [self updatePlayButton];
+      if (hadSession || !wasTrusted) {
+        MILog(@"[MyIsland] page state=N");
+        [self refreshContent];
+      }
+      return;
+    }
+    NSInteger state = [code isEqualToString:@"P"] ? 2 : 1;
+    BOOL modeChanged = (state != previousState);
     self.pageMediaState = state;
+    if (windowID > 0) self.mediaWindowID = windowID;
+    if (tabID > 0) self.mediaTabID = tabID;
     if (modeChanged) MILog(@"[MyIsland] page state=%@", code);
     NSString *clean = [self cleanedMediaTitle:tabTitle];
     BOOL titleChanged = NO;
-    if (state == 0) {
-      titleChanged = self.mediaTitle.length > 0;
-      self.mediaTitle = nil;
-    } else if (clean.length && ![clean isEqualToString:self.mediaTitle]) {
+    if (clean.length && ![clean isEqualToString:self.mediaTitle]) {
       self.mediaTitle = clean;
       titleChanged = YES;
       MILog(@"[MyIsland] mediaTitle=%@", clean);
     }
-    if (state != 0) {
-      BOOL playing = (state == 2);
-      // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
-      if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 1.5 &&
-          playing != self.playbackPlaying) {
-        self.playbackPlaying = playing;
-        MILog(@"[MyIsland] page state=%@ -> playing=%d", code, playing);
+    if (state == 2) {
+      if (self.mediaPausedAt > 0) {
+        self.mediaPausedAt = 0;
+        [self.mediaPauseTimer invalidate];
+        self.mediaPauseTimer = nil;
       }
+    } else if (self.mediaPausedAt <= 0) {
+      self.mediaPausedAt = [NSDate timeIntervalSinceReferenceDate];
+      [self armMediaPauseExpiry];
+    }
+    BOOL playing = (state == 2);
+    // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
+    if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 1.5 &&
+        playing != self.playbackPlaying) {
+      self.playbackPlaying = playing;
+      MILog(@"[MyIsland] page state=%@ -> playing=%d", code, playing);
     }
     [self updatePlayButton];
     if (modeChanged || !wasTrusted || titleChanged) [self refreshContent];

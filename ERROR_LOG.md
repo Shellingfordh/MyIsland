@@ -98,3 +98,11 @@ Spotify 网页播放器没有这两个元素（实测 `querySelectorAll` 长度�
 
 **修复**：探测 AppleScript 在返回 P/S 时附带对应标签标题，媒体态只显示这份 `mediaTitle`，不跟前台窗口走。超时不再把 `browserStateTrusted` 打回 NO。
 Chrome 的 `tell` 块里 `tab` 是标签对象不是制表符，必须写 `ASCII character 9`，否则会拼成 `Ptab歌名`，解析失败，媒体态标题又丢了。
+
+## 2026-12-29 追加：播放会话不能跟前台窗口/当前标签走
+
+**症状**：切到别的 App 后曲名丢失或变成 `Spotify MiniPlayer`；在同一窗口切到其他标签后，媒体态也可能被当前标签的 `N` 清掉。
+
+**原因**：探测只问各窗口当前标签，曲名取 Chrome 窗口标题。播放页一旦不是该窗口前台标签，或弹出 MiniPlayer，会话和标题都会漂。v4.9.4 还规定暂停后切走就收起，和「正在听什么要一直看得到」冲突。
+
+**修复**：记住播放中的 Chrome window/tab id，先问这个标签。曲名优先读 Spotify 正在播放条，否则用 `document.title`；丢掉 MiniPlayer / New tab / `Spotify - Web Player…` 这类壳标题。暂停后 Spotify 会把 `document.title` 改成站点名，这时要继续显示上一首曲名。正在播放或暂停未满 5 分钟，切 App 都保持曲名和控制条。不要扫全部后台标签。
