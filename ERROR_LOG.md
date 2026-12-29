@@ -89,3 +89,12 @@ Spotify 网页播放器没有这两个元素（实测 `querySelectorAll` 长度�
 **修复**：探测同时扫 open shadow root；没有媒体元素时改读
 `[data-testid=control-button-playpause]` / `.ytp-play-button` 的 aria-label 或 title。
 窗口标题含 `Audio playing` 时保持轮询。不要把页面上所有「Play xxx」按钮当成播放态。
+
+## 2026-12-29 追加：播放中切走 App 后看不到在播什么
+
+**症状**：Chrome 正在播 Spotify，切到 Cursor 等其他应用后，胶囊不再显示曲名。
+
+**原因**：媒体态文案用的是**前台**窗口标题。一切走，标题就变成当前 App；这次 ad-hoc 重编后辅助功能授权对不上新 cdhash，前台标题直接变成 null，媒体态只能退化成 Helper 进程名。探测超时被杀掉时 stdout 为空，还会把已信任的播放状态清掉。
+
+**修复**：探测 AppleScript 在返回 P/S 时附带对应标签标题，媒体态只显示这份 `mediaTitle`，不跟前台窗口走。超时不再把 `browserStateTrusted` 打回 NO。
+Chrome 的 `tell` 块里 `tab` 是标签对象不是制表符，必须写 `ASCII character 9`，否则会拼成 `Ptab歌名`，解析失败，媒体态标题又丢了。

@@ -77,6 +77,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, strong) dispatch_source_t dirWatch;
 @property(nonatomic, strong) NSMenu *sharedMenu;
 @property(nonatomic, copy) NSString *windowTitle;
+@property(nonatomic, copy) NSString *mediaTitle;
 @property(nonatomic, copy) NSString *nowPlayingText;
 @property(nonatomic, strong) NSImage *nowPlayingArtwork;
 @property(nonatomic, assign) BOOL audioActive;
@@ -92,6 +93,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) AXUIElementRef playerToggle;
 @property(nonatomic, strong) NSTimer *playerStateTimer;
 @property(nonatomic, assign) BOOL browserProbeRunning;
+@property(nonatomic, assign) BOOL browserProbeTimedOut;
 @property(nonatomic, strong) NSTask *browserProbeTask;
 @property(nonatomic, assign) BOOL browserStateTrusted;
 @property(nonatomic, assign) BOOL browserJSEnabling;
@@ -242,12 +244,15 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
     // Media bead: source icon + title. System Now Playing is unavailable on this
     // macOS, so fall back to the page/window title (YouTube etc. put the track
     // name there) and finally to the source app name.
-    NSRunningApplication *src = self.audioPID > 0
-        ? [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID]
-        : front;
-    NSString *title = self.nowPlayingText.length ? self.nowPlayingText
-                    : (self.windowTitle.length ? self.windowTitle
-                                               : (src.localizedName ?: @"Playing"));
+    // 后台播放时前台窗口标题已经是别的 App，不能拿来当曲名。
+    // Chrome 标签标题用 AppleScript 读，不依赖辅助功能，切走以后也还在。
+    NSRunningApplication *src = [self chromiumBrowser];
+    if (!src && self.audioPID > 0)
+      src = [NSRunningApplication runningApplicationWithProcessIdentifier:self.audioPID];
+    if (!src) src = front;
+    NSString *title = self.mediaTitle.length ? self.mediaTitle
+                    : (self.nowPlayingText.length ? self.nowPlayingText
+                    : (src.localizedName ?: @"Playing"));
     self.label.attributedStringValue =
         [self contentWithIcon:(src ?: front).icon
                         title:[@"🎵 " stringByAppendingString:title]];
@@ -765,14 +770,19 @@ static void MIPostMediaKey(int key, BOOL down) {
   NSString *script = [NSString stringWithFormat:
     @"tell application \"%@\"\n"
      "  set sawMedia to false\n"
+     "  set mediaTitle to \"\"\n"
      "  repeat with w in windows\n"
      "    try\n"
-     "      set r to (execute (active tab of w) javascript \"%@\")\n"
-     "      if r is \"P\" then return \"P\"\n"
-     "      if r is \"S\" then set sawMedia to true\n"
+     "      set t to active tab of w\n"
+     "      set r to (execute t javascript \"%@\")\n"
+     "      if r is \"P\" then return \"P\" & (ASCII character 9) & (title of t)\n"
+     "      if r is \"S\" then\n"
+     "        set sawMedia to true\n"
+     "        if mediaTitle is \"\" then set mediaTitle to title of t\n"
+     "      end if\n"
      "    end try\n"
      "  end repeat\n"
-     "  if sawMedia then return \"S\"\n"
+     "  if sawMedia then return \"S\" & (ASCII character 9) & mediaTitle\n"
      "  return \"N\"\n"
      "end tell", appName, js];
 
@@ -791,8 +801,12 @@ static void MIPostMediaKey(int key, BOOL down) {
     NSString *out = [[NSString alloc] initWithData:od encoding:NSUTF8StringEncoding] ?: @"";
     NSString *err = [[NSString alloc] initWithData:ed encoding:NSUTF8StringEncoding] ?: @"";
     dispatch_async(dispatch_get_main_queue(), ^{
+      BOOL timedOut = weakSelf.browserProbeTimedOut;
       weakSelf.browserProbeRunning = NO;
       weakSelf.browserProbeTask = nil;
+      weakSelf.browserProbeTimedOut = NO;
+      // 超时被杀掉时 stdout 是空的，不能当成“页面没有媒体”或探测通道坏了。
+      if (timedOut) return;
       [weakSelf handleBrowserProbeOutput:out error:err];
     });
   };
@@ -806,14 +820,33 @@ static void MIPostMediaKey(int key, BOOL down) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), ^{
     if (task.isRunning) {
+      self.browserProbeTimedOut = YES;
       [task terminate];
       MILog(@"[MyIsland] browser probe timeout, terminated");
     }
   });
 }
 
+- (NSString *)cleanedMediaTitle:(NSString *)title {
+  if (!title.length) return nil;
+  NSString *t = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  for (NSString *suffix in @[ @" – Audio playing", @" - Audio playing",
+                              @" – Google Chrome", @" - Google Chrome" ]) {
+    if ([t hasSuffix:suffix]) t = [t substringToIndex:t.length - suffix.length];
+  }
+  t = [t stringByReplacingOccurrencesOfString:@"|" withString:@"·"];
+  return t.length ? t : nil;
+}
+
 - (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err {
-  NSString *code = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  NSString *raw = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  NSString *code = raw;
+  NSString *tabTitle = nil;
+  NSRange tab = [raw rangeOfString:@"\t"];
+  if (tab.location != NSNotFound) {
+    code = [raw substringToIndex:tab.location];
+    tabTitle = [raw substringFromIndex:tab.location + 1];
+  }
   if ([code isEqualToString:@"P"] || [code isEqualToString:@"S"] || [code isEqualToString:@"N"]) {
     BOOL wasTrusted = self.browserStateTrusted;
     self.browserStateTrusted = YES;
@@ -824,6 +857,16 @@ static void MIPostMediaKey(int key, BOOL down) {
     BOOL modeChanged = (state != self.pageMediaState);
     self.pageMediaState = state;
     if (modeChanged) MILog(@"[MyIsland] page state=%@", code);
+    NSString *clean = [self cleanedMediaTitle:tabTitle];
+    BOOL titleChanged = NO;
+    if (state == 0) {
+      titleChanged = self.mediaTitle.length > 0;
+      self.mediaTitle = nil;
+    } else if (clean.length && ![clean isEqualToString:self.mediaTitle]) {
+      self.mediaTitle = clean;
+      titleChanged = YES;
+      MILog(@"[MyIsland] mediaTitle=%@", clean);
+    }
     if (state != 0) {
       BOOL playing = (state == 2);
       // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
@@ -834,7 +877,7 @@ static void MIPostMediaKey(int key, BOOL down) {
       }
     }
     [self updatePlayButton];
-    if (modeChanged || !wasTrusted) [self refreshContent];
+    if (modeChanged || !wasTrusted || titleChanged) [self refreshContent];
     return;
   }
   self.browserStateTrusted = NO;
