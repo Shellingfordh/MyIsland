@@ -96,6 +96,9 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) BOOL browserStateTrusted;
 @property(nonatomic, assign) BOOL browserJSEnabling;
 @property(nonatomic, assign) NSTimeInterval lastEnableAttemptAt;
+// 页面真实媒体状态：0 = 当前标签没有媒体元素，1 = 有但暂停，2 = 正在播放。
+@property(nonatomic, assign) NSInteger pageMediaState;
+@property(nonatomic, assign) NSInteger pollSkip;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -110,6 +113,7 @@ static void MILog(NSString *fmt, ...) {
 - (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err;
 - (void)refreshPlaybackState;
 - (void)updatePlayerStateTimer;
+- (BOOL)inMediaMode;
 - (BOOL)togglePlaybackViaBrowser;
 - (BOOL)enableBrowserAppleEventsJS;
 - (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles;
@@ -170,7 +174,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   NSScreen *screen = NSScreen.mainScreen;
   if (!screen) return;
   CGFloat mb = [self menuBarHeightForScreen:screen];
-  BOOL media = (self.audioActive || self.titleMedia) && !self.notifTimer;
+  BOOL media = [self inMediaMode] && !self.notifTimer;
 
   NSSize textSize = self.label.attributedStringValue.size;
   CGFloat textW = ceil(textSize.width) + 10.0;   // NSTextField inner insets
@@ -231,7 +235,7 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 - (void)refreshContent {
   if (self.notifTimer) return;  // a notification is on screen; don't cover it
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-  if (self.audioActive || self.titleMedia) {
+  if ([self inMediaMode]) {
     // Media bead: source icon + title. System Now Playing is unavailable on this
     // macOS, so fall back to the page/window title (YouTube etc. put the track
     // name there) and finally to the source app name.
@@ -254,17 +258,35 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [self updatePlayerStateTimer];
 }
 
+// 媒体态：浏览器里只认页面真实状态（暂停也保留控制条，方便直接点播放）；
+// 拿不到页面状态时退回音频输出 / 标题判断。
+- (BOOL)inMediaMode {
+  if (self.browserStateTrusted) return self.pageMediaState != 0;
+  return self.audioActive || self.titleMedia;
+}
+
 // 媒体态轮询：进入媒体态就开始读页面播放状态，离开就停。
 - (void)updatePlayerStateTimer {
-  BOOL media = (self.titleMedia || self.audioActive) && !self.notifTimer;
-  if (media && !self.playerStateTimer) {
+  // 只要"可能正在放"就轮询：标题像媒体页、有音频输出，或已经处在媒体态。
+  BOOL media = (self.titleMedia || self.audioActive || self.pageMediaState != 0) && !self.notifTimer;
+  // 浏览器在跑就常驻低频轮询，这样静音播放、浏览器在后台也能发现；
+  // 冷态（没在媒体页）每两次心跳问一次，避免长期占用 CPU。
+  BOOL chromium = ([self chromiumBrowser] != nil) && !self.notifTimer;
+  BOOL run = media || chromium;
+  if (run && !self.playerStateTimer) {
     self.playerStateTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES
                                                               block:^(NSTimer *t) {
       (void)t;
+      if (self.browserStateTrusted && self.pageMediaState == 0 &&
+          !self.titleMedia && !self.audioActive) {
+        if (++self.pollSkip % 2) return;   // 冷态降到约 3 秒一次
+      } else {
+        self.pollSkip = 0;
+      }
       [self refreshPlaybackState];
     }];
     [self refreshPlaybackState];
-  } else if (!media && self.playerStateTimer) {
+  } else if (!run && self.playerStateTimer) {
     [self.playerStateTimer invalidate];
     self.playerStateTimer = nil;
     if (self.playerToggle) { CFRelease(self.playerToggle); self.playerToggle = NULL; }
@@ -680,8 +702,12 @@ static void MIPostMediaKey(int key, BOOL down) {
   if (!browser) { self.browserStateTrusted = NO; return; }
   NSString *appName = browser.localizedName ?: @"Google Chrome";
   NSString *js = @"(function(){var m=document.querySelectorAll('video,audio');"
-                  "if(!m.length)return 'N';"
-                  "for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended)return 'P'}return 'S'})()";
+                  "var seen=false;"
+                  "for(var i=0;i<m.length;i++){var e=m[i];"
+                  "if(e.ended)continue;"
+                  "if(!(e.readyState>0||e.duration>0))continue;"
+                  "seen=true;"
+                  "if(!e.paused)return 'P'}return seen?'S':'N'})()";
   // 只看每个窗口当前标签：几十上百个后台标签逐个问一遍会让一次探测拖到数秒，
   // 直接把轮询堵死。后台标签真有媒体在放时，音频输出标志会兜住媒体态。
   NSString *script = [NSString stringWithFormat:
@@ -737,18 +763,25 @@ static void MIPostMediaKey(int key, BOOL down) {
 - (void)handleBrowserProbeOutput:(NSString *)out error:(NSString *)err {
   NSString *code = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   if ([code isEqualToString:@"P"] || [code isEqualToString:@"S"] || [code isEqualToString:@"N"]) {
+    BOOL wasTrusted = self.browserStateTrusted;
     self.browserStateTrusted = YES;
     self.browserJSEnabling = NO;
-    if ([code isEqualToString:@"N"]) return;  // JS 可用，只是当前没有媒体元素
-    BOOL playing = [code isEqualToString:@"P"];
-    // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
-    if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 1.5 &&
-        playing != self.playbackPlaying) {
-      self.playbackPlaying = playing;
-      [self updatePlayButton];
-      [self layoutPill];
-      MILog(@"[MyIsland] page state=%@ -> playing=%d", code, playing);
+    // 页面里根本没有媒体元素（搜索结果、首页、普通文章）就立刻退出媒体态，
+    // 这也是“搜到 youtube/spotify 字样就冒出控制条”的根因。
+    NSInteger state = [code isEqualToString:@"P"] ? 2 : ([code isEqualToString:@"S"] ? 1 : 0);
+    BOOL modeChanged = (state != self.pageMediaState);
+    self.pageMediaState = state;
+    if (state != 0) {
+      BOOL playing = (state == 2);
+      // 我们自己刚点过按钮时让乐观状态先落地，1.5s 后再交给页面真实状态。
+      if ([NSDate timeIntervalSinceReferenceDate] - self.lastManualToggleAt > 1.5 &&
+          playing != self.playbackPlaying) {
+        self.playbackPlaying = playing;
+        MILog(@"[MyIsland] page state=%@ -> playing=%d", code, playing);
+      }
     }
+    [self updatePlayButton];
+    if (modeChanged || !wasTrusted) [self refreshContent];
     return;
   }
   self.browserStateTrusted = NO;

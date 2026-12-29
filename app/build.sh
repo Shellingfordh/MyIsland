@@ -30,7 +30,11 @@ cp "$ROOT/assets/myisland-icon.png" "$APP_DIR/Contents/Resources/myisland-icon.p
 # every build, which makes macOS treat the app as new and drops its Accessibility
 # grant. A fixed certificate keeps the designated requirement stable.
 IDENTITY="${MYISLAND_SIGN_IDENTITY:-MyIsland Local Signing}"
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
+if [ "$IDENTITY" = "adhoc" ]; then
+  # 钥匙串不可用（未解锁/私钥访问被拦）时用 ad-hoc：不需要证书，构建不会卡住。
+  codesign --force --deep --sign - --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 \
+    && echo "==> Signed ad-hoc (Accessibility must be re-granted after each rebuild)"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q "$IDENTITY"; then
   codesign --force --deep --sign "$IDENTITY" --entitlements "$SRC_DIR/entitlements.plist" "$APP_DIR" >/dev/null 2>&1 \
     && echo "==> Signed with: $IDENTITY"
 else
