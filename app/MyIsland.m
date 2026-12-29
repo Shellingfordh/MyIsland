@@ -98,7 +98,7 @@ static void MILog(NSString *fmt, ...) {
 @property(nonatomic, assign) NSTimeInterval lastEnableAttemptAt;
 // 页面真实媒体状态：0 = 当前标签没有媒体元素，1 = 有但暂停，2 = 正在播放。
 @property(nonatomic, assign) NSInteger pageMediaState;
-@property(nonatomic, assign) NSInteger pollSkip;
+@property(nonatomic, assign) BOOL lastLoggedMedia;
 @property(nonatomic, assign) AXObserverRef axObserver;
 @property(nonatomic, assign) pid_t observedPID;
 @property(nonatomic, assign) void *mrHandle;
@@ -114,6 +114,7 @@ static void MILog(NSString *fmt, ...) {
 - (void)refreshPlaybackState;
 - (void)updatePlayerStateTimer;
 - (BOOL)inMediaMode;
+- (BOOL)browserWindowIsFront;
 - (BOOL)togglePlaybackViaBrowser;
 - (BOOL)enableBrowserAppleEventsJS;
 - (AXUIElementRef)menuItemUnder:(AXUIElementRef)element titles:(NSArray<NSString *> *)titles;
@@ -223,10 +224,12 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   }
 
   NSRect actual = self.pill.frame;
-  MILog(@"[MyIsland] mode=%@ size=%.0fx%.0f centreX=%.0f screenMid=%.0f centreY=%.0f menuBarBottom=%.0f playing=%d",
-        media ? @"media" : @"normal", actual.size.width, actual.size.height,
-        NSMidX(actual), NSMidX(screen.frame), NSMidY(actual), NSMaxY(screen.frame) - mb,
-        self.playbackPlaying);
+  if (media != self.lastLoggedMedia) {
+    self.lastLoggedMedia = media;
+    MILog(@"[MyIsland] mode=%@ size=%.0fx%.0f centreX=%.0f screenMid=%.0f playing=%d",
+          media ? @"media" : @"normal", actual.size.width, actual.size.height,
+          NSMidX(actual), NSMidX(screen.frame), self.playbackPlaying);
+  }
 }
 
 #pragma mark - Content
@@ -258,35 +261,51 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   [self updatePlayerStateTimer];
 }
 
-// 媒体态：浏览器里只认页面真实状态（暂停也保留控制条，方便直接点播放）；
-// 拿不到页面状态时退回音频输出 / 标题判断。
+// 浏览器窗口是不是屏幕上最前面的普通窗口。NSWorkspace.frontmostApplication
+// 在这种环境下不可靠（经常读到别的进程），直接用窗口栈判断。
+- (BOOL)browserWindowIsFront {
+  NSRunningApplication *browser = [self chromiumBrowser];
+  if (!browser) return NO;
+  CFArrayRef wins = CGWindowListCopyWindowInfo(
+      kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  if (!wins) return NO;
+  pid_t top = 0;
+  for (NSDictionary *w in (__bridge NSArray *)wins) {
+    NSNumber *layer = w[(id)kCGWindowLayer];
+    NSNumber *pid = w[(id)kCGWindowOwnerPID];
+    if (layer.integerValue != 0 || !pid) continue;
+    top = pid.intValue;
+    break;
+  }
+  CFRelease(wins);
+  return top == browser.processIdentifier;
+}
+
+// 媒体态：浏览器里只认页面真实状态。
+// - 正在播放：无论前台后台都保留控制条。
+// - 已暂停：只有浏览器窗口就在最前面时才保留（用户可能想点播放）；
+//   切到别的应用就收起，避免控制条赖着不走。
 - (BOOL)inMediaMode {
-  if (self.browserStateTrusted) return self.pageMediaState != 0;
+  if (self.browserStateTrusted) {
+    if (self.pageMediaState == 2) return YES;
+    if (self.pageMediaState == 1) return [self browserWindowIsFront];
+    return NO;
+  }
   return self.audioActive || self.titleMedia;
 }
 
 // 媒体态轮询：进入媒体态就开始读页面播放状态，离开就停。
 - (void)updatePlayerStateTimer {
-  // 只要"可能正在放"就轮询：标题像媒体页、有音频输出，或已经处在媒体态。
-  BOOL media = (self.titleMedia || self.audioActive || self.pageMediaState != 0) && !self.notifTimer;
-  // 浏览器在跑就常驻低频轮询，这样静音播放、浏览器在后台也能发现；
-  // 冷态（没在媒体页）每两次心跳问一次，避免长期占用 CPU。
-  BOOL chromium = ([self chromiumBrowser] != nil) && !self.notifTimer;
-  BOOL run = media || chromium;
-  if (run && !self.playerStateTimer) {
+  // 只在"可能正在放"时轮询：媒体态中、标题像媒体页、或有音频输出。
+  BOOL media = ([self inMediaMode] || self.titleMedia || self.audioActive) && !self.notifTimer;
+  if (media && !self.playerStateTimer) {
     self.playerStateTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES
                                                               block:^(NSTimer *t) {
       (void)t;
-      if (self.browserStateTrusted && self.pageMediaState == 0 &&
-          !self.titleMedia && !self.audioActive) {
-        if (++self.pollSkip % 2) return;   // 冷态降到约 3 秒一次
-      } else {
-        self.pollSkip = 0;
-      }
       [self refreshPlaybackState];
     }];
     [self refreshPlaybackState];
-  } else if (!run && self.playerStateTimer) {
+  } else if (!media && self.playerStateTimer) {
     [self.playerStateTimer invalidate];
     self.playerStateTimer = nil;
     if (self.playerToggle) { CFRelease(self.playerToggle); self.playerToggle = NULL; }
@@ -701,13 +720,14 @@ static void MIPostMediaKey(int key, BOOL down) {
   NSRunningApplication *browser = [self chromiumBrowser];
   if (!browser) { self.browserStateTrusted = NO; return; }
   NSString *appName = browser.localizedName ?: @"Google Chrome";
-  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio');"
-                  "var seen=false;"
+  NSString *js = @"(function(){var m=document.querySelectorAll('video,audio'),best=null;"
                   "for(var i=0;i<m.length;i++){var e=m[i];"
                   "if(e.ended)continue;"
                   "if(!(e.readyState>0||e.duration>0))continue;"
-                  "seen=true;"
-                  "if(!e.paused)return 'P'}return seen?'S':'N'})()";
+                  "if(!best||(e.duration||0)>(best.duration||0))best=e}"
+                  "if(!best)return 'N';"
+                  "if(best.duration>0&&best.duration<5)return 'N';"   // 页面里的短预览/广告不算
+                  "return best.paused?'S':'P'})()";
   // 只看每个窗口当前标签：几十上百个后台标签逐个问一遍会让一次探测拖到数秒，
   // 直接把轮询堵死。后台标签真有媒体在放时，音频输出标志会兜住媒体态。
   NSString *script = [NSString stringWithFormat:
