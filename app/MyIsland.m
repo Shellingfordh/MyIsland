@@ -270,12 +270,10 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
 
 - (NSArray *)adaptiveRimColorsFromImage:(NSImage *)image {
   if (!image) return nil;
-  NSRect proposed = NSMakeRect(0, 0, 12, 12);
-  CGImageRef cg = [image CGImageForProposedRect:&proposed context:nil hints:nil];
-  if (!cg) return nil;
+  const NSInteger side = 20;
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                                                               pixelsWide:12
-                                                               pixelsHigh:12
+                                                               pixelsWide:side
+                                                               pixelsHigh:side
                                                             bitsPerSample:8
                                                           samplesPerPixel:4
                                                                  hasAlpha:YES
@@ -286,34 +284,69 @@ static void MIAxCallback(AXObserverRef observer, AXUIElementRef element,
   NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
   [NSGraphicsContext saveGraphicsState];
   NSGraphicsContext.currentContext = ctx;
-  [image drawInRect:NSMakeRect(0, 0, 12, 12)
+  [image drawInRect:NSMakeRect(0, 0, side, side)
            fromRect:NSZeroRect
           operation:NSCompositingOperationCopy
            fraction:1.0];
   [NSGraphicsContext restoreGraphicsState];
 
-  CGFloat bestSat = -1, secondSat = -1;
-  NSColor *best = nil, *second = nil;
-  for (NSInteger y = 0; y < 12; y++) {
-    for (NSInteger x = 0; x < 12; x++) {
+  // One colour per hue sector, strongest first, then placed back in hue order
+  // so the ring changes colour smoothly instead of jumping.
+  NSColor *sector[10] = { nil };
+  CGFloat weight[10] = { 0 };
+  for (NSInteger y = 0; y < side; y++) {
+    for (NSInteger x = 0; x < side; x++) {
       NSColor *c = [[rep colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
       if (!c || c.alphaComponent < 0.4) continue;
       CGFloat h = 0, s = 0, b = 0, a = 0;
       [c getHue:&h saturation:&s brightness:&b alpha:&a];
-      if (b < 0.18 || s < 0.12) continue;
-      if (s > bestSat) {
-        second = best; secondSat = bestSat;
-        best = c; bestSat = s;
-      } else if (s > secondSat) {
-        second = c; secondSat = s;
+      if (b < 0.16 || s < 0.14) continue;
+      NSInteger i = MIN(9, (NSInteger)(h * 10.0));
+      CGFloat w = s * b;
+      if (w > weight[i]) { weight[i] = w; sector[i] = c; }
+    }
+  }
+  NSInteger order[10];
+  NSInteger found = 0;
+  for (NSInteger i = 0; i < 10; i++) if (sector[i]) order[found++] = i;
+  for (NSInteger i = 0; i < found; i++) {
+    for (NSInteger j = i + 1; j < found; j++) {
+      if (weight[order[j]] > weight[order[i]]) {
+        NSInteger swap = order[i]; order[i] = order[j]; order[j] = swap;
       }
     }
   }
-  if (!best) return nil;
-  NSColor *c1 = [best colorWithAlphaComponent:0.90];
-  NSColor *c2 = [(second ?: best) blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor];
-  NSColor *c3 = [best blendedColorWithFraction:0.45 ofColor:[NSColor colorWithRed:0.55 green:0.35 blue:1 alpha:1]];
-  return @[ (id)c1.CGColor, (id)c2.CGColor, (id)c3.CGColor, (id)c1.CGColor ];
+  NSInteger keep = MIN(found, 5);
+  for (NSInteger i = 0; i < keep; i++) {
+    for (NSInteger j = i + 1; j < keep; j++) {
+      if (order[j] < order[i]) { NSInteger swap = order[i]; order[i] = order[j]; order[j] = swap; }
+    }
+  }
+  NSMutableArray *picked = [NSMutableArray array];
+  for (NSInteger i = 0; i < keep; i++) [picked addObject:sector[order[i]]];
+
+  // A flat or single-colour image still gets its own spectrum, anchored on
+  // whatever hue it does have, so two apps do not share one fixed combination.
+  if (picked.count < 3) {
+    CGFloat h = 0.58, s = 0.7, b = 0.9, a = 1;
+    if (picked.count) {
+      NSColor *base = [picked.firstObject colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+      [base getHue:&h saturation:&s brightness:&b alpha:&a];
+    }
+    [picked removeAllObjects];
+    CGFloat shifts[] = { -0.10, 0.0, 0.09, 0.22, 0.38 };
+    for (NSUInteger n = 0; n < 5; n++) {
+      CGFloat hue = h + shifts[n];
+      if (hue < 0) hue += 1;
+      if (hue > 1) hue -= 1;
+      [picked addObject:[NSColor colorWithHue:hue saturation:MIN(1, MAX(s, 0.62))
+                                   brightness:MIN(1, MAX(b, 0.92)) alpha:1]];
+    }
+  }
+  NSMutableArray *out = [NSMutableArray array];
+  for (NSColor *c in picked) [out addObject:(id)c.CGColor];
+  [out addObject:out.firstObject];
+  return out;
 }
 
 - (void)refreshRimColors {

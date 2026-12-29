@@ -1,10 +1,11 @@
 #import "MIGlow.h"
 #import <QuartzCore/QuartzCore.h>
-#import <CoreImage/CoreImage.h>
+#import <stdlib.h>
 
-static const CGFloat kGlowPad = 16.0;       // fade reaches transparent before this edge
+static const CGFloat kGlowPad = 12.0;       // fade reaches transparent before this edge
 static const CGFloat kRimWidth = 1.5;
-static const CGFloat kHaloBlur = 3.2;       // points; brightest at the edge, fading outward
+static const CGFloat kHaloFade = 9.0;       // points from the pill edge out to nothing
+static const CGFloat kHaloSigma = 2.2;      // points; light stays close to the edge
 static const CFTimeInterval kSweepPeriod = 8.0;
 static const CFTimeInterval kBreathPeriod = 3.6;
 
@@ -29,6 +30,18 @@ static NSColor *MIGlowTone(NSColor *color) {
 
 static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
   return CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
+}
+
+static NSColor *MIPaletteColor(NSArray<NSColor *> *palette, CGFloat t) {
+  if (!palette.count) return NSColor.whiteColor;
+  if (palette.count == 1) return palette.firstObject;
+  CGFloat x = t * palette.count;
+  NSInteger i = (NSInteger)floor(x) % (NSInteger)palette.count;
+  NSInteger j = (i + 1) % (NSInteger)palette.count;
+  CGFloat f = x - floor(x);
+  // Smooth the step so neighbouring hues blend instead of banding.
+  f = f * f * (3 - 2 * f);
+  return [palette[i] blendedColorWithFraction:f ofColor:palette[j]] ?: palette[i];
 }
 
 @interface MIGlow ()
@@ -226,96 +239,105 @@ static CGPathRef MICapsulePath(CGRect rect, CGFloat radius) {
   if (pill.width < 1 || pill.height < 1) return NULL;
   CGFloat scale = self.pill.backingScaleFactor ?: 2.0;
   NSSize size = NSMakeSize(pill.width + 2 * kGlowPad, pill.height + 2 * kGlowPad);
-  size_t w = (size_t)(size.width * scale), h = (size_t)(size.height * scale);
+  size_t w = (size_t)lrint(size.width * scale), h = (size_t)lrint(size.height * scale);
   CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
-                                          kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-  CGContextScaleCTM(ctx, scale, scale);
 
-  // Colours run around the capsule. The blur below turns this thin ring into a
-  // fade that is brightest at the edge and gone a few points out.
+  // Same continuous corner as the pill, so the light follows the real edge
+  // instead of a circular capsule that misses the corners.
   CGRect capsule = CGRectMake(kGlowPad, kGlowPad, pill.width, pill.height);
-  CGRect source = CGRectInset(capsule, -1.2, -1.2);
-  CAGradientLayer *wrap = [CAGradientLayer layer];
-  wrap.type = kCAGradientLayerConic;
-  wrap.frame = CGRectMake(0, 0, size.width, size.height);
-  wrap.startPoint = CGPointMake(0.5, 0.5);
-  wrap.endPoint = CGPointMake(0.5, 0);
-  wrap.colors = [self cgColors:YES];
-  // Clip to a thin ring first. Drawing the conic colours into that clip is what
-  // keeps the halo from filling the whole margin as a solid band.
-  CGPathRef ring = MICapsulePath(source, self.radius + 1.2);
-  CGContextSaveGState(ctx);
-  CGContextAddPath(ctx, ring);
-  CGContextSetLineWidth(ctx, 2.4);
-  CGContextReplacePathWithStrokedPath(ctx);
-  CGContextClip(ctx);
-  CGContextTranslateCTM(ctx, 0, size.height);
-  CGContextScaleCTM(ctx, 1, -1);
-  // Extra passes add light; a normal redraw would just paint the same pixels again.
-  [wrap renderInContext:ctx];
-  CGContextSetBlendMode(ctx, kCGBlendModePlusLighter);
-  for (int pass = 0; pass < 3; pass++) [wrap renderInContext:ctx];
-  CGContextRestoreGState(ctx);
-  CGPathRelease(ring);
+  CGContextRef maskCtx = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
+                                               kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGContextScaleCTM(maskCtx, scale, scale);
+  // renderInContext draws the layer at the origin, so move the origin to the pill.
+  CGContextTranslateCTM(maskCtx, kGlowPad, kGlowPad);
+  CALayer *shape = [CALayer layer];
+  shape.bounds = CGRectMake(0, 0, capsule.size.width, capsule.size.height);
+  shape.position = CGPointMake(capsule.size.width / 2.0, capsule.size.height / 2.0);
+  shape.backgroundColor = NSColor.whiteColor.CGColor;
+  shape.cornerRadius = self.radius;
+  if (@available(macOS 10.15, *)) shape.cornerCurve = kCACornerCurveContinuous;
+  shape.masksToBounds = YES;
+  [shape renderInContext:maskCtx];
+  uint8_t *maskPx = CGBitmapContextGetData(maskCtx);
+  size_t maskStride = CGBitmapContextGetBytesPerRow(maskCtx);
 
-  CGImageRef raw = CGBitmapContextCreateImage(ctx);
-  CIImage *blurred = [[CIImage imageWithCGImage:raw]
-      imageByApplyingFilter:@"CIGaussianBlur"
-        withInputParameters:@{ kCIInputRadiusKey : @(kHaloBlur * scale) }];
-  (void)0;
-  static CIContext *ciContext;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{ ciContext = [CIContext contextWithOptions:@{ kCIContextUseSoftwareRenderer : @NO }]; });
-  CGImageRef soft = [ciContext createCGImage:blurred fromRect:CGRectMake(0, 0, w, h)];
-  // Clear the glass after the blur, so the fade starts at the edge and only
-  // goes outward. Doing it before the blur let light bleed back into the pill.
-  CGImageRef image = soft;
-  if (soft) {
-    CGContextRef out = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGContextScaleCTM(out, scale, scale);
-    CGContextDrawImage(out, CGRectMake(0, 0, size.width, size.height), soft);
-    CGContextSetBlendMode(out, kCGBlendModeClear);
-    CGPathRef inner = MICapsulePath(CGRectInset(capsule, 0.4, 0.4), self.radius);
-    CGContextAddPath(out, inner);
-    CGContextFillPath(out);
-    CGPathRelease(inner);
-    CGImageRef punched = CGBitmapContextCreateImage(out);
-    CGContextRelease(out);
-    CGImageRelease(soft);
-    image = punched;
-  }
-  CGImageRef lit = image ?: raw;
-  // Blur lowers the peak. Scale it back up once, so the edge reads clearly
-  // while the outside still fades to nothing. Done only when the bitmap changes.
-  size_t bw = CGImageGetWidth(lit), bh = CGImageGetHeight(lit);
-  CGContextRef boost = CGBitmapContextCreate(NULL, bw, bh, 8, 0, space,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-  CGContextDrawImage(boost, CGRectMake(0, 0, bw, bh), lit);
-  uint8_t *px = CGBitmapContextGetData(boost);
-  size_t stride = CGBitmapContextGetBytesPerRow(boost);
-  for (size_t y = 0; y < bh; y++) {
-    uint8_t *row = px + y * stride;
-    for (size_t x = 0; x < bw; x++) {
-      uint8_t *p = row + x * 4;
-      if (!p[3]) continue;
-      // Premultiplied: raise alpha and colour by the same ratio so the hue stays.
-      CGFloat next = MIN(255.0, p[3] * 2.8);
-      CGFloat ratio = next / p[3];
-      CGFloat peak = MAX(p[0], MAX(p[1], p[2])) * ratio;
-      if (peak > 255.0) ratio *= 255.0 / peak;  // keep the hue instead of clipping to white
-      for (int c = 0; c < 3; c++) p[c] = (uint8_t)lrint(p[c] * ratio);
-      p[3] = (uint8_t)lrint(MIN(255.0, p[3] * ratio));
+  // Distance in pixels from each outside point to the pill. A chamfer pass is
+  // enough here: the bitmap is only built when the size or colours change.
+  size_t count = w * h;
+  float *dist = malloc(count * sizeof(float));
+  float *cover = malloc(count * sizeof(float));
+  const float far = 1.0e6f;
+  for (size_t y = 0; y < h; y++) {
+    uint8_t *row = maskPx + y * maskStride;
+    for (size_t x = 0; x < w; x++) {
+      CGFloat a = row[x * 4 + 3] / 255.0;
+      cover[y * w + x] = (float)a;
+      dist[y * w + x] = a >= 0.5 ? 0 : far;
     }
   }
-  CGImageRef bright = CGBitmapContextCreateImage(boost);
-  CGContextRelease(boost);
-  if (image) CGImageRelease(image);
-  CGImageRelease(raw);
-  CGContextRelease(ctx);
+  const float step = 1.0f, diag = 1.41421356f;
+  for (size_t y = 0; y < h; y++) {
+    for (size_t x = 0; x < w; x++) {
+      float *d = &dist[y * w + x];
+      if (y > 0) {
+        *d = fminf(*d, dist[(y - 1) * w + x] + step);
+        if (x > 0) *d = fminf(*d, dist[(y - 1) * w + x - 1] + diag);
+        if (x + 1 < w) *d = fminf(*d, dist[(y - 1) * w + x + 1] + diag);
+      }
+      if (x > 0) *d = fminf(*d, dist[y * w + x - 1] + step);
+    }
+  }
+  for (size_t y = h; y-- > 0;) {
+    for (size_t x = w; x-- > 0;) {
+      float *d = &dist[y * w + x];
+      if (y + 1 < h) {
+        *d = fminf(*d, dist[(y + 1) * w + x] + step);
+        if (x > 0) *d = fminf(*d, dist[(y + 1) * w + x - 1] + diag);
+        if (x + 1 < w) *d = fminf(*d, dist[(y + 1) * w + x + 1] + diag);
+      }
+      if (x + 1 < w) *d = fminf(*d, dist[y * w + x + 1] + step);
+    }
+  }
+
+  // Brightest against the edge, then an optical falloff. A flat band that stops
+  // short reads as a cut-out ring; this eases out and is gone before the window edge.
+  CGContextRef out = CGBitmapContextCreate(NULL, w, h, 8, 0, space,
+                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  uint8_t *px = CGBitmapContextGetData(out);
+  size_t stride = CGBitmapContextGetBytesPerRow(out);
+  CGPoint mid = CGPointMake(CGRectGetMidX(capsule), CGRectGetMidY(capsule));
+  for (size_t y = 0; y < h; y++) {
+    uint8_t *row = px + y * stride;
+    // Bitmap rows run top to bottom; the pill geometry is bottom-left.
+    CGFloat py = size.height - ((CGFloat)y + 0.5) / scale;
+    for (size_t x = 0; x < w; x++) {
+      CGFloat outside = 1.0 - cover[y * w + x];
+      if (outside <= 0.02) continue;
+      CGFloat distPt = dist[y * w + x] / scale;
+      if (distPt >= kHaloFade) continue;
+      CGFloat fade = exp(-distPt / kHaloSigma);
+      CGFloat tail = 1.0 - distPt / kHaloFade;
+      tail = tail * tail * (3.0 - 2.0 * tail);
+      CGFloat pxp = ((CGFloat)x + 0.5) / scale;
+      CGFloat angle = atan2(py - mid.y, pxp - mid.x);
+      CGFloat turn = (angle + M_PI) / (2.0 * M_PI);
+      NSColor *color = [MIPaletteColor(self.palette, turn) colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+      CGFloat alpha = fade * tail * outside * 0.90;
+      if (alpha < 0.004) continue;
+      uint8_t *p = row + x * 4;
+      p[0] = (uint8_t)lrint(color.redComponent * alpha * 255);
+      p[1] = (uint8_t)lrint(color.greenComponent * alpha * 255);
+      p[2] = (uint8_t)lrint(color.blueComponent * alpha * 255);
+      p[3] = (uint8_t)lrint(alpha * 255);
+    }
+  }
+  CGImageRef image = CGBitmapContextCreateImage(out);
+  free(dist);
+  free(cover);
+  CGContextRelease(out);
+  CGContextRelease(maskCtx);
   CGColorSpaceRelease(space);
-  return bright;
+  return image;
 }
 
 - (void)rebuildBacklight {
