@@ -106,7 +106,25 @@ System sessions get previous, play/pause, and next. A browser session found only
 
 开启「减弱动态效果」或机器温度偏高时，光改为静态。低电量模式仍保留这层动画，因为它只改透明度。锁屏或显示器睡眠时，动画随屏幕一起停。光晕窗口不接收点击，菜单栏照常能点。
 
+### 取色和光晕会不会重复计算
+
+现在只记住上一次的结果，不会把每个 App 的光效都留下来。
+
+- 取色前先看一个键：是否媒体态、来源 App、封面路径。键没变就直接用上次的颜色。同一首歌、同一个 App 反复刷新时，不会重新扫图标。
+- 光晕图也只在尺寸或颜色变了才重画。之后的呼吸和换色只改透明度。
+- 切到别的 App 再切回来时，这个键对不上，就会重新取色，并重画光晕。没有按 App 保存的记录。
+
+这台 M1 上测到的耗时：
+
+- 图标取色：把图标缩到 48×48，扫 2304 个像素，大约 3 毫秒。这部分不重。
+- 光晕重画：颜色或尺寸一变，要生成两张图，大约 0.6 到 0.7 秒。这一步在主线程上，切 App 时贵的是重画光晕。
+- 同一尺寸、同一颜色再走一遍，大约 0 到 1 毫秒。
+
+取色本身不必再加缓存。若要减少来回切换的等待，该留下来的是已经画好的光晕图，按「尺寸 + 颜色」留几份。一张大约半兆，留十来个 App 也就十几兆。当前版本还没有这份缓存。
+
 The pill is only as large as itself, centred on the screen, with its vertical midline on the menu bar’s bottom edge. Compact height is 34 pt and media height is 60 pt. Corners use Apple’s continuous curve, with radius equal to half the current height. Colour is sampled when the cover or app changes. Reduce Motion and high thermal pressure freeze the light. Low Power Mode keeps the opacity animation.
+
+Only the last colour key and the last halo are kept. The same app and cover skip resampling. Switching away and back samples the icon again, about 3 ms on this M1, and redraws two halo images, about 0.6 to 0.7 seconds on the main thread. A later cache, if added, should keep those halo images by size and colour. About half a megabyte each, so a dozen apps is on the order of ten megabytes. That cache is not in the current build.
 
 ---
 
